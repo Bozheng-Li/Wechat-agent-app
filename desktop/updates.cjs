@@ -24,7 +24,9 @@ const CACHE_LIMIT = 2;
 const COPY_CHUNK = 1024 * 1024;
 const YIELD_CHUNK = 4 * 1024 * 1024;
 const BLOCKMAP_TIMEOUT = 30000;
+const MAX_FEED_BYTES = 1024 * 1024; // latest.yml is tiny metadata; bound it before allocating the full string.
 const MAX_BLOCKMAP_BYTES = 8 * 1024 * 1024;
+const MAX_INSTALLER_BYTES = 1024 * 1024 * 1024;
 const MIN_REUSE = 0.05;
 
 class UpdateError extends Error {
@@ -105,10 +107,13 @@ function parseLatest(text) {
   // latest.yml uses download URLs relative to the feed file itself.
   const fileName = path.basename(primary.url.split('?')[0]);
   if (!PACKAGE_NAME.test(fileName)) throw new UpdateError('UPDATE_FEED_INVALID', '更新包名称不可用');
+  const size = Number(primary.size);
+  if (!Number.isSafeInteger(size) || size < 0 || size > MAX_INSTALLER_BYTES)
+    throw new UpdateError('UPDATE_FEED_INVALID', '更新包大小不可用');
   return {
     version,
     fileName,
-    size: Number(primary.size) || 0,
+    size,
     sha512: primary.sha512,
     releaseDate: scalar('releaseDate'),
   };
@@ -150,6 +155,70 @@ function cancelled() {
   return new UpdateError('UPDATE_CANCELLED', '已取消下载');
 }
 
+async function readBoundedText(response, signal, limit) {
+  // Feed metadata is expected to be tiny; enforce the cap on streamed bytes even
+  // when Content-Length is missing or false, and never await a stalled cancel hook.
+  const body = response?.body;
+  if (!body || typeof body.getReader !== 'function') throw new UpdateError('UPDATE_FEED_INVALID', '更新信息读取失败');
+  const declared = response.headers?.get?.('content-length');
+  const declaredBytes = declared === null || declared === undefined || declared === '' ? NaN : Number(declared);
+  if (Number.isFinite(declaredBytes) && declaredBytes > limit) {
+    void body.cancel().catch(() => {});
+    throw new UpdateError('UPDATE_FEED_INVALID', '更新信息超过大小限制');
+  }
+  const reader = body.getReader(), chunks = [];
+  let total = 0;
+  const cancel = () => { void reader.cancel(signal?.reason).catch(() => {}); };
+  signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      const { value, done } = await reader.read();
+      signal?.throwIfAborted();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > limit) throw new UpdateError('UPDATE_FEED_INVALID', '更新信息超过大小限制');
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+    return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, total));
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof UpdateError) throw error;
+    throw new UpdateError('UPDATE_FEED_INVALID', '更新信息读取失败');
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+function createUpdateOperationTracker() {
+  const operations = new Set();
+  let closing;
+  let stopped = false;
+  return {
+    run(operation) {
+      if (stopped) return Promise.reject(new UpdateError('UPDATE_STOPPING', '应用正在退出'));
+      const pending = Promise.resolve().then(() => {
+        if (stopped) throw new UpdateError('UPDATE_STOPPING', '应用正在退出');
+        return operation();
+      });
+      operations.add(pending);
+      void pending.finally(() => operations.delete(pending)).catch(() => {});
+      return pending;
+    },
+    close(cancel = () => {}) {
+      if (closing) return closing;
+      stopped = true;
+      try { cancel(); } catch {}
+      closing = Promise.allSettled([...operations]).then(() => undefined);
+      return closing;
+    },
+    get size() { return operations.size; },
+  };
+}
+
 // electron-builder publishes the blockmap as a sibling asset of the installer,
 // so the address is `<fileURL>.blockmap`. Building it through URL keeps any
 // query string of the download link intact.
@@ -165,15 +234,17 @@ function siblingBlockmap(address) {
 
 // Finds the newest published release that carries a latest.yml asset and returns
 // the feed address plus its release page. Returns null when the list is unusable.
-async function resolveFeed(fetchImpl, timeout) {
+async function resolveFeed(fetchImpl, timeout, signal) {
   const response = await fetchImpl(RELEASES_API, {
     headers: { accept: 'application/vnd.github+json', 'cache-control': 'no-cache' },
     redirect: 'follow',
     cache: 'no-store',
-    signal: AbortSignal.timeout(timeout),
+    signal: withDeadline(signal, timeout),
   });
+  if (signal?.aborted) throw cancelled();
   if (!response || !response.ok) return null;
   const list = await response.json().catch(() => null);
+  if (signal?.aborted) throw cancelled();
   if (!Array.isArray(list)) return null;
   const releases = list
     .filter(item => item && !item.draft && Array.isArray(item.assets))
@@ -203,16 +274,24 @@ function createUpdater({
 
   const headers = { 'accept': 'text/yaml, text/plain, */*', 'cache-control': 'no-cache' };
 
-  async function readFeed(address) {
+  async function readFeed(address, signal) {
     let response;
+    const requestSignal = withDeadline(signal, timeout);
     try {
-      response = await fetchImpl(address, { headers, redirect: 'follow', cache: 'no-store', signal: AbortSignal.timeout(timeout) });
+      response = await fetchImpl(address, { headers, redirect: 'follow', cache: 'no-store', signal: requestSignal });
     } catch {
+      if (signal?.aborted) throw cancelled();
       throw new UpdateError('UPDATE_FEED_UNREACHABLE', '暂时无法连接更新服务，请稍后再试');
     }
+    if (signal?.aborted) throw cancelled();
     if (!response || !response.ok) throw new UpdateError('UPDATE_FEED_UNREACHABLE', '更新服务返回了异常状态');
     let text;
-    try { text = await response.text(); } catch { throw new UpdateError('UPDATE_FEED_INVALID', '更新信息读取失败'); }
+    try { text = await readBoundedText(response, requestSignal, MAX_FEED_BYTES); } catch (error) {
+      if (signal?.aborted) throw cancelled();
+      if (error instanceof UpdateError) throw error;
+      throw new UpdateError('UPDATE_FEED_INVALID', '更新信息读取失败');
+    }
+    if (signal?.aborted) throw cancelled();
     return parseLatest(text);
   }
 
@@ -261,25 +340,53 @@ function createUpdater({
       cache: 'no-store',
       signal: withDeadline(signal, BLOCKMAP_TIMEOUT),
     });
-    if (!response || !response.ok) throw new BlockmapError('BLOCKMAP_INVALID', 'blockmap 地址不可用');
-    let body;
-    try { body = Buffer.from(await response.arrayBuffer()); } catch { throw new BlockmapError('BLOCKMAP_INVALID', 'blockmap 读取失败'); }
-    if (!body.length || body.length > MAX_BLOCKMAP_BYTES) throw new BlockmapError('BLOCKMAP_INVALID', 'blockmap 大小异常');
-    return body;
+    if (!response || !response.ok || !response.body) throw new BlockmapError('BLOCKMAP_INVALID', 'blockmap 地址不可用');
+    const declared = response.headers?.get?.('content-length');
+    const declaredLength = declared === null || declared === undefined || declared === '' ? NaN : Number(declared);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_BLOCKMAP_BYTES) {
+      try { await response.body.cancel(); } catch {}
+      throw new BlockmapError('BLOCKMAP_INVALID', 'blockmap 大小异常');
+    }
+    let reader;
+    try { reader = response.body.getReader(); } catch { throw new BlockmapError('BLOCKMAP_INVALID', 'blockmap 读取失败'); }
+    const chunks = [];
+    let length = 0, complete = false;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) { complete = true; break; }
+        if (!value) continue;
+        const chunk = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+        if (length + chunk.length > MAX_BLOCKMAP_BYTES) throw new BlockmapError('BLOCKMAP_INVALID', 'blockmap 大小异常');
+        chunks.push(Buffer.from(chunk));
+        length += chunk.length;
+      }
+    } catch (error) {
+      try { await reader.cancel(error); } catch {}
+      if (error instanceof BlockmapError) throw error;
+      throw new BlockmapError('BLOCKMAP_INVALID', 'blockmap 读取失败');
+    } finally {
+      try { reader.releaseLock(); } catch {}
+      if (!complete) { try { await response.body.cancel(); } catch {} }
+    }
+    if (!length) throw new BlockmapError('BLOCKMAP_INVALID', 'blockmap 大小异常');
+    return Buffer.concat(chunks, length);
   }
 
   // The old layout is looked up locally first, then from the recorded asset URL,
   // then from the public release list. Every miss ends the attempt quietly.
-  async function releaseBlockmapUrls(fileName) {
+  async function releaseBlockmapUrls(fileName, signal) {
     try {
       const response = await fetchImpl(RELEASES_API, {
         headers: { accept: 'application/vnd.github+json', 'cache-control': 'no-cache' },
         redirect: 'follow',
         cache: 'no-store',
-        signal: AbortSignal.timeout(timeout),
+        signal: withDeadline(signal, timeout),
       });
+      if (signal?.aborted) throw cancelled();
       if (!response || !response.ok) return [];
       const list = await response.json().catch(() => null);
+      if (signal?.aborted) throw cancelled();
       if (!Array.isArray(list)) return [];
       const wanted = fileName + '.blockmap', found = [];
       for (const release of list) {
@@ -288,7 +395,8 @@ function createUpdater({
         if (typeof asset?.browser_download_url === 'string') found.push(asset.browser_download_url);
       }
       return found;
-    } catch {
+    } catch (error) {
+      if (signal?.aborted) throw cancelled();
       return [];
     }
   }
@@ -300,7 +408,7 @@ function createUpdater({
     } catch {}
     const addresses = [];
     if (typeof entry.blockmapFile === 'string' && /^https?:\/\//i.test(entry.blockmapFile)) addresses.push(entry.blockmapFile);
-    addresses.push(...await releaseBlockmapUrls(entry.fileName));
+    addresses.push(...await releaseBlockmapUrls(entry.fileName, controller.signal));
     for (const address of addresses) {
       let buffer;
       try {
@@ -439,20 +547,39 @@ function createUpdater({
       throw new UpdateError('UPDATE_DOWNLOAD_FAILED', '下载更新包失败，请检查网络后重试');
     }
     if (!response || !response.ok || !response.body) throw new UpdateError('UPDATE_DOWNLOAD_FAILED', '更新包地址不可用');
-    const total = Number(response.headers?.get?.('content-length')) || feed.size || 0;
+    const maxBytes = feed.size || MAX_INSTALLER_BYTES;
+    const declared = response.headers?.get?.('content-length');
+    const declaredLength = declared === null || declared === undefined || declared === '' ? NaN : Number(declared);
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      try { await response.body.cancel(); } catch {}
+      throw new UpdateError('UPDATE_SIZE_MISMATCH', '更新包大小超出允许范围，已取消下载');
+    }
+    const total = Number.isFinite(declaredLength) && declaredLength > 0 ? declaredLength : feed.size || 0;
     const hash = crypto.createHash('sha512');
-    let received = 0;
+    let received = 0, exceeded = false;
     report(0, total, true);
     const stream = Readable.fromWeb(response.body);
     const counter = new Transform({
       transform(chunk, _encoding, done) {
-        received += chunk.length;
+        const next = received + chunk.length;
+        if (next > maxBytes) {
+          exceeded = true;
+          controller.abort();
+          done(new UpdateError('UPDATE_SIZE_MISMATCH', '更新包大小超出允许范围，已取消下载'));
+          return;
+        }
+        received = next;
         hash.update(chunk);
         report(received, total);
         done(null, chunk);
       },
     });
-    await pipeline(stream, counter, fs.createWriteStream(partial));
+    try { await pipeline(stream, counter, fs.createWriteStream(partial), { signal: controller.signal }); }
+    catch (error) {
+      if (exceeded) throw new UpdateError('UPDATE_SIZE_MISMATCH', '更新包大小超出允许范围，已取消下载');
+      throw error;
+    }
+    if (controller.signal.aborted) throw cancelled();
     report(received, total, true);
     const digest = hash.digest('base64');
     // No digest is a failed verification, never a skipped one.
@@ -475,18 +602,24 @@ function createUpdater({
     } catch {}
   }
 
-  async function check() {
+  async function check(signal) {
     let feed, source = feedURL, page = RELEASE_PAGE;
+    if (signal?.aborted) throw cancelled();
     try {
-      feed = await readFeed(source);
+      feed = await readFeed(source, signal);
     } catch (error) {
+      if (signal?.aborted) throw cancelled();
       // An explicitly configured feed is never second-guessed.
       if (source !== DEFAULT_FEED) throw error;
-      const fallback = await resolveFeed(fetchImpl, timeout).catch(() => null);
+      const fallback = await resolveFeed(fetchImpl, timeout, signal).catch(error => {
+        if (signal?.aborted) throw cancelled();
+        return null;
+      });
       if (!fallback) throw error;
       ({ feedURL: source, pageURL: page } = fallback);
-      feed = await readFeed(source);
+      feed = await readFeed(source, signal);
     }
+    if (signal?.aborted) throw cancelled();
     const available = compareVersions(feed.version, currentVersion) > 0;
     latestDifferential = null;
     latest = available
@@ -504,11 +637,13 @@ function createUpdater({
 
   async function download(onProgress = () => {}) {
     if (downloading) throw new UpdateError('UPDATE_BUSY', '更新包正在下载');
-    // The slot is claimed before the first await: check() below suspends, and a
-    // second click arriving in that window used to start a parallel download.
+    // Claim the slot and create its controller before the optional feed check.
     downloading = true;
+    const downloadController = new AbortController();
+    controller = downloadController;
     try {
-      if (!latest || latest.status !== 'available') await check();
+      if (!latest || latest.status !== 'available') await check(downloadController.signal);
+      if (downloadController.signal.aborted) throw cancelled();
       // The feed is snapshotted for the whole chain: a concurrent check() replaces
       // `latest`, and every step must verify the one file that is named here.
       const feed = latest;
@@ -518,7 +653,6 @@ function createUpdater({
       if (!feed.sha512) throw new UpdateError('UPDATE_UNVERIFIED', '更新信息缺少校验值，未下载；请通过官方渠道重新检查更新');
       fs.mkdirSync(updates, { recursive: true });
       const target = path.join(updates, feed.fileName), partial = target + '.part';
-      controller = new AbortController();
       latestDifferential = null;
       let reportedAt = 0;
       const report = (value, total, force = false) => {
@@ -562,7 +696,7 @@ function createUpdater({
       }
     } finally {
       downloading = false;
-      controller = null;
+      if (controller === downloadController) controller = null;
     }
   }
 
@@ -628,5 +762,5 @@ function createUpdater({
 
 module.exports = {
   RELEASE, RELEASE_PAGE, DEFAULT_FEED, RELEASES_API, UpdateError,
-  normalizeVersion, parseVersion, compareVersions, parseLatest, resolveFeed, createUpdater, percentOf,
+  normalizeVersion, parseVersion, compareVersions, parseLatest, resolveFeed, createUpdater, createUpdateOperationTracker, percentOf,
 };

@@ -14,7 +14,7 @@ export function chatMomentsMedia(channel, scope, snapshot, currentKey) {
     load: async (ids, signal, check) => {
       const images = [];
       for (const id of ids) {
-        check(); signal?.throwIfAborted(); const candidate = candidates.find(item => item.id === id), doc = channel.memory.load(scope);
+        check(); signal?.throwIfAborted(); const candidate = candidates.find(item => item.id === id);
         const assertImageCurrent = () => {
           const current = channel.memory.load(scope);
           if (!candidate || current.generation !== snapshot.generation || !current.entries.some(entry => entry.key === candidate.entry.key && entry.attachments?.some(attachment => attachment.resourceId === candidate.attachment.resourceId)) ||

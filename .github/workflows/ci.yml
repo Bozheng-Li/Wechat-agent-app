@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-tests:
+    name: Windows build and regression tests
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.18.0'
+          cache: npm
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install Pillow for image-conversion regressions
+        run: python -m pip install Pillow==12.2.0
+
+      - name: Install locked Node.js dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: npm ci
+
+      - name: Check backend TypeScript
+        run: npm run typecheck
+
+      - name: Run offline native-login tests
+        run: npm run test:python
+
+      # Includes a fresh build and packaging-fixture checks. Full Electron and
+      # packaged-data smoke tests need private runtime files absent from a clean checkout.
+      - name: Build and run default regressions
+        env:
+          WECHAT_TEST_PYTHON: python
+        run: npm test

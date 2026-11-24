@@ -1,4 +1,3 @@
-import { promptText } from "../../../prompts/loader.mjs";
 import { configurationFor } from '../../../backend/config/repository.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,7 +6,7 @@ import { assertConversationAuthorized, authorizationEpoch, assertAuthorizationEp
 import { ownedPath } from '../../authorization/files.mjs';
 import { conversationKey } from '../../../backend/storage/keys.mjs';
 import { ChannelError } from "../../../shared/contracts.mjs";
-import { DEFAULT_MEMORY_RETENTION_DAYS, defaultMemoryExpiry } from "../../../shared/memory-policy.mjs";
+import { defaultMemoryExpiry } from "../../../shared/memory-policy.mjs";
 import { EXTRACTION_SYSTEM, validateExtraction } from '../roles/extraction.mjs';
 import { conversationPeople, extractionPeople } from '../roles/people.mjs';
 import { projectConversationRole, roleFactLine } from '../roles/context.mjs';
@@ -840,11 +839,12 @@ export class LongTermMemory {
         before = this.document(selector.accountId),
         pending = state.pending[selector.key]?.entries || [];
       let length = 0;
-      const batch = [];
+      const batch = [], originalSources = new Map();
       for (const entry of pending) {
-        const size = JSON.stringify(entry).length;
+        const serialized = JSON.stringify(entry), size = serialized.length;
         if (batch.length && (length + size > 24000 || batch.length >= 60)) break;
         batch.push(entry);
+        originalSources.set(entry.key, serialized);
         length += size;
       }
       if (!batch.length) {
@@ -884,9 +884,10 @@ export class LongTermMemory {
             '\n到期时间使用带时区的 ISO 8601；默认保留 ' + this.store.config.data.memory.retentionDays + ' 天。' +
             '\n严格使用此结构，不改字段名：{"facts":[{"subjectId":"人物表中的编号或group","text":"简短事实","sources":["s1"],"evidence":[{"source":"s1","quote":"逐字原话"}],"replaces":[],"expiresAt":null}],"unresolved":[]}。没有明确截止时间用 null，不计算默认到期日。',
         };
-        const result = await (typeof runner.extractLongTermMemory === 'function'
-          ? runner.extractLongTermMemory(request)
-          : runner.run(request));
+        // The app's dedicated extractor uses the authored source-validated
+        // protocol. Only a run-only legacy adapter can use unassigned facts.
+        const strict = typeof runner.extractLongTermMemory === 'function';
+        const result = await (strict ? runner.extractLongTermMemory(request) : runner.run(request));
         check();
         let parsed;
         try {
@@ -894,7 +895,7 @@ export class LongTermMemory {
         } catch {}
         if (!object(parsed) || Object.keys(parsed).some(key => !['facts', 'unresolved'].includes(key)) || !Array.isArray(parsed.facts) || parsed.facts.length > 20)
           throw new ChannelError('LONG_MEMORY_EXTRACTION_FAILED', '模型返回的长期事实格式无效，原始来源已保留待重试');
-        const roleOutput = parsed.facts.some(fact => object(fact) && Object.hasOwn(fact, 'subjectId'));
+        const roleOutput = strict || parsed.facts.some(fact => object(fact) && Object.hasOwn(fact, 'subjectId'));
         if (roleOutput) {
           try { proposed = validateExtraction(result.text, definition).facts; }
           catch { throw new ChannelError('LONG_MEMORY_EXTRACTION_FAILED', '人物、引文、有效期或更正依据不符，未写入记忆；原始来源保留待重试'); }
@@ -969,6 +970,14 @@ export class LongTermMemory {
         current = this.document(selector.accountId);
       if (currentState.generation !== generation || current.revision !== before.revision)
         throw new ChannelError('LONG_MEMORY_CHANGED', '长期记忆被人工修改或清空，本次提取未覆盖新内容；来源保留待重试');
+      if (proposed.length) {
+        // The same message key can acquire different evidence while the model
+        // is working (for example, a corrected image note). Do not publish
+        // proposals from its previous content; new, unrelated arrivals are OK.
+        const pendingSources = new Map((currentState.pending[selector.key]?.entries || []).map(entry => [entry.key, entry]));
+        if ([...originalSources].some(([key, saved]) => JSON.stringify(pendingSources.get(key)) !== saved))
+          throw new ChannelError('LONG_MEMORY_CHANGED', '长期记忆的原始来源已变化，本次提取未写入；当前来源保留待重试');
+      }
       let markdown = current.markdown,
         section = current.sections.find((section) => section.key === selector.key),
         added = 0;

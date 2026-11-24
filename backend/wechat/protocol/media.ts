@@ -46,6 +46,7 @@ export function observedImage(
   content: string,
   dir: string,
   messageId: string,
+  fallbackKind?: 'image' | 'emoji',
 ): Segment {
   const id = createHash("sha256").update(messageId).digest("hex");
   mkdirSync(dir, { recursive: true });
@@ -61,7 +62,7 @@ export function observedImage(
     });
     if (xml === previous) break;
   }
-  const emoji = /<emoji\b/i.test(xml);
+  const emoji = fallbackKind === 'emoji' || /<emoji\b/i.test(xml);
   const tag = /<(?:img|imgmsg|emoji)\b([^>]{0,32768})\/?\s*>/i.exec(xml)?.[1] ?? "";
   for (const m of tag.matchAll(
     /([\w]+)\s*=\s*(?:"([^"\r\n]*)"|'([^'\r\n]*)')/g,

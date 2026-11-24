@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { StateStore } from '../backend/storage/state-store.mjs';
+import { rpcHandler } from '../backend/rpc/handler.mjs';
 import { distillCandidates, distillPersona } from '../modules/agent/style-distill.mjs';
 
 function root(t) {
@@ -83,6 +85,74 @@ test('editing saves into the active entry only', t => {
   assert.equal(store.persona().prompt, '乙改过');
   store.selectPersona(items[0].id);
   assert.equal(store.persona().prompt, '甲正文', 'the other persona must stay untouched');
+});
+
+test('persona history RPC is owner-only and reads do not mutate the active persona', async t => {
+  const directory = root(t), store = new StateStore(directory);
+  const persona = { name: '小胖', aliases: [], prompt: '保持原来的语气。' };
+  store.setPersona(persona);
+  const original = store.persona(), version = store.personaHistory().versions.find(item => item.current);
+  const rpc = rpcHandler({ call: (endpoint, payload) => endpoint === 'persona.history'
+    ? store.personaHistory() : endpoint === 'persona.history.get'
+      ? store.personaHistoryVersion(payload.version) : Promise.reject(new Error('unexpected endpoint')) });
+  const signal = new AbortController().signal;
+  const denied = await rpc('persona.history', {}, signal, { principal: { kind: 'agent' } });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.error.code, 'OWNER_REQUIRED');
+  const listed = await rpc('persona.history', {}, signal, { principal: { kind: 'owner' } });
+  assert.equal(listed.ok, true);
+  assert.equal(listed.value.versions.find(item => item.current).id, version.id);
+  const selected = await rpc('persona.history.get', { version: version.id }, signal, { principal: { kind: 'owner' } });
+  assert.equal(selected.value.prompt, original.prompt);
+  assert.deepEqual(store.persona(), original, 'history reads never activate or save a version');
+});
+
+test('persona history scan is bounded and always retains the current version', t => {
+  const directory = root(t), store = new StateStore(directory);
+  const prompt = '唯一当前人设正文。';
+  store.setPersona({ name: '小胖', aliases: [], prompt });
+  const historyDirectory = store.personaHistoryDirectories().find(directory => fs.existsSync(directory));
+  assert(historyDirectory, 'the saved persona body has a managed prompt directory');
+  fs.mkdirSync(historyDirectory, { recursive: true });
+  const current = createHash('sha256').update(prompt).digest('hex').slice(0, 24);
+  const currentFile = path.join(historyDirectory, current + '.md');
+  fs.utimesSync(currentFile, new Date(0), new Date(0));
+  for (let index = 0; index < 125; index++) {
+    const body = `历史版本 ${index}`;
+    const id = createHash('sha256').update(body).digest('hex').slice(0, 24);
+    fs.writeFileSync(path.join(historyDirectory, id + '.md'), body);
+  }
+  const view = store.personaHistory();
+  assert.equal(view.versions.length, 100);
+  assert.equal(view.truncated, true);
+  assert(view.versions.some(version => version.id === current && version.current));
+  assert.equal(store.personaHistoryVersion(current).prompt, prompt);
+});
+
+test('persona prompt history is read-only and restoring a version preserves both contents', t => {
+  const directory = root(t), store = new StateStore(directory);
+  const first = { name: '小胖', aliases: [], prompt: '# 小胖\n原始说话方式。' };
+  store.setPersona(first);
+  const firstVersion = store.personaHistory().versions.find(version => version.current);
+  assert(firstVersion, 'the saved active prompt is listed as the current version');
+  assert.equal(store.personaHistoryVersion(firstVersion.id).prompt, first.prompt);
+
+  store.setPersona({ ...first, prompt: '# 小胖\n临时修改，语气更冷。' });
+  const changed = store.personaHistory();
+  assert.equal(changed.versions.length, 2);
+  assert.equal(changed.versions.filter(version => version.current).length, 1);
+  assert.equal(store.personaHistoryVersion(firstVersion.id).prompt, first.prompt);
+
+  // Restoring only loads a value for the caller; this state store changes only
+  // when its normal explicit save method is invoked.
+  const preview = store.personaHistoryVersion(firstVersion.id);
+  assert.equal(store.persona().prompt, '# 小胖\n临时修改，语气更冷。');
+  store.setPersona({ ...store.persona(), prompt: preview.prompt });
+  const restored = store.personaHistory();
+  assert.equal(store.persona().prompt, first.prompt);
+  assert.equal(restored.versions.find(version => version.current).id, firstVersion.id);
+  assert.equal(restored.versions.length, 2, 'restoring content does not delete the newer snapshot');
+  assert.throws(() => store.personaHistoryVersion('../channel.json'), { code: 'PERSONA_VERSION_NOT_FOUND' });
 });
 
 const people = [

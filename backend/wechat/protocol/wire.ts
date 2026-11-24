@@ -12,7 +12,7 @@ export const RESPONSE = 0x3b9aca00;
 export const WIRE: Record<number, number> = { 522: 0xed, 138: 0x79, 518: 0xee, 110: 9 };
 export const MAX_FRAME = 16 * 1024 * 1024;
 export type Field = { tag: number; wire: number; value: Buffer | bigint };
-const fail = (message: string): never => { throw new BridgeError('ERR_PROTOCOL', message); };
+function fail(message: string): never { throw new BridgeError('ERR_PROTOCOL', message); }
 export function compactStatus(frame: Buffer): number | undefined {
   if (frame.length < 23 || frame.readUInt32BE(4) !== MAGIC) return;
   const body = frame.subarray(16), headerLength = body[1] >> 2;
@@ -126,7 +126,18 @@ function decodeBodyFrame(frame: Buffer, key?: Buffer, s08?: Buffer, expectedRequ
   const cipher = createDecipheriv('aes-128-cbc', selected.bodyKey, selected.bodyKey);
   const compressed = Buffer.concat([cipher.update(b.subarray(headerLength)), cipher.final()]);
   if (compressed.length !== Number(compressedLength)) fail('Longlink compressed length mismatch');
-  const body = (b[1] & 3) === 1 ? inflateSync(compressed, { maxOutputLength: MAX_FRAME }) : compressed;
+  let body: Buffer;
+  if ((b[1] & 3) === 1) {
+    try {
+      // Node returns a result and engine with info:true; its declarations only expose the Buffer overload.
+      const inflated = inflateSync(compressed, { maxOutputLength: MAX_FRAME, info: true }) as unknown as { buffer: Buffer; engine: { bytesWritten: number } };
+      if (inflated.engine.bytesWritten !== compressed.length) fail('Longlink compressed stream has trailing data');
+      body = inflated.buffer;
+    } catch (error) {
+      if (error instanceof BridgeError) throw error;
+      fail('Invalid longlink compressed body');
+    }
+  } else body = compressed;
   if (body.length !== Number(rawLength)) fail('Longlink plaintext length mismatch');
   if (expectedRequest && (uin !== expectedRequest.uin || innerCmd !== expectedRequest.cmd)) fail('Shortlink response does not match its request');
   // PC shortlink replies mark requestCheck=0 and echo the checksum of the

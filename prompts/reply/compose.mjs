@@ -104,22 +104,26 @@ const INTERNAL_DEFAULTS = Object.freeze({
 });
 
 function presentationRequirementLines(markdown) {
-    const lines = [];
-    let fence = null;
-    for (const raw of (markdown || '').split(/\r?\n/)) {
-      const marker = raw.match(/^\s*(`{3,}|~{3,})/);
-      if (marker) {
-        if (!fence) fence = marker[1][0];
-        else if (fence === marker[1][0]) fence = null;
-        continue;
+  const lines = [];
+  let fence = null;
+  for (const raw of (markdown || '').split(/\r?\n/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(raw);
+    if (marker) {
+      const [, run, rest] = marker;
+      if (!fence) {
+        if (run[0] === '~' || !rest.includes('`')) fence = run;
+      } else if (run[0] === fence[0] && run.length >= fence.length && /^[ \t]*$/u.test(rest)) {
+        fence = null;
       }
-      if (fence || /^\s*(?:>|#{1,6}\s)/.test(raw)) continue;
-      if (
-        /第一行|第1行|首行|最后一行|末行|开头|结尾|末尾|署名|签名|中文|英文|英语|语言\s*(?:[：:]|必须|务必|固定|只能|只用|应当|使用|为|是)/u.test(raw) &&
-        /必须|务必|固定|每次|每轮|每段|一律|请|要求|只能|只用|应当|使用/u.test(raw)
-      ) lines.push(raw.trim());
+      continue;
     }
-    return lines;
+    if (fence || /^\s*(?:>|#{1,6}\s)/.test(raw)) continue;
+    if (
+      /第一行|第1行|首行|最后一行|末行|开头|结尾|末尾|署名|签名|中文|英文|英语|语言\s*(?:[：:]|必须|务必|固定|只能|只用|应当|使用|为|是)/u.test(raw) &&
+      /必须|务必|固定|每次|每轮|每段|一律|请|要求|只能|只用|应当|使用/u.test(raw)
+    ) lines.push(raw.trim());
+  }
+  return lines;
 }
 
 function fixedReplyInstructions(prompt, identityMarkdown) {

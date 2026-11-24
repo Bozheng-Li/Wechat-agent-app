@@ -265,7 +265,7 @@ export class ProtocolBackend implements Backend {
     } else if (!group && !outgoing && !this.cache.contacts.some(c => c.id === sender)) this.cache.contacts.push(contact);
     const labels: Record<number, string> = { 3: '[图片]', 34: '[语音]', 43: '[视频]', 47: '[表情]', 49: '[链接或文件]', 10000: '[系统消息]' };
     return { id: `wx:${peer}:${id}`, serverMessageId: id, time: Number(num(fs, 9) ?? 0n), chatType: group ? 'group' : 'private', peerId: peer, sender: contact,
-      message: [...mentions, ...(quoted ?? (file ? [file] : type === 3 || type === 47 ? [observedImage(fs, content, path.join(this.options.cacheDir, 'media', String(self.uin)), `${peer}:${id}`)] : [{ type: 'text' as const, data: { text: type === 1 ? content : labels[type] ?? `[消息类型 ${type}]` } }]))], messageType: type,
+      message: [...mentions, ...(quoted ?? (file ? [file] : type === 3 || type === 47 ? [observedImage(fs, content, path.join(this.options.cacheDir, 'media', String(self.uin)), `${peer}:${id}`, type === 47 ? 'emoji' : 'image')] : [{ type: 'text' as const, data: { text: type === 1 ? content : labels[type] ?? `[消息类型 ${type}]` } }]))], messageType: type,
       direction: outgoing ? 'outgoing' : 'incoming', source: 'longlink:NewSync', delivery: 'observed', observedAt: Date.now(),
       partial: type !== 1 && type !== 3 && type !== 47 && !quoted && !file || type === 1 && unavailableMessage({ message: [{ type: 'text', data: { text: content } }] }) };
   }
@@ -626,7 +626,7 @@ export class ProtocolBackend implements Backend {
       const deliveryParts = () => parts.map((part, index) => ({ index, type: part.type, state: index < ids.length ? 'acknowledged' : index === currentIndex && requestStarted ? 'unknown' : 'not-sent', ...(ids[index] ? { serverMessageId: ids[index], ...receipts[index] } : {}),
         ...(part.type === 'text' ? { text: part.text } : {}),
         ...(part.type === 'image' && part.nativeFallback ? { nativeFallback: true } : {}),
-        ...(part.type !== 'text' && part.name ? { name: part.name, bytes: part.bytes.length, sha256: part.sha256 } : {}) }));
+        ...((part.type === 'image' || part.type === 'file') && part.name ? { name: part.name, bytes: part.bytes.length, sha256: part.sha256 } : {}) }));
       try {
         for (let index = 0; index < parts.length; index++) {
           currentIndex = index; requestStarted = false;
@@ -648,7 +648,7 @@ export class ProtocolBackend implements Backend {
           }
           const t = this.transport!;
           this.nextSendAt = Date.now() + this.options.sendIntervalMs;
-          let ack: { id: string; time: number };
+          let ack: { id: string; time: number } | undefined;
           if (part.type === 'face') {
             const native = { md5: part.md5, to: p.peerId, clientId: 'emoji_' + randomBytes(16).toString('hex'), time: Math.floor(Date.now() / 1000), baseRequest: Buffer.from(imageBase!, 'hex') };
             requestStarted = true;
@@ -704,6 +704,7 @@ export class ProtocolBackend implements Backend {
             if (!final) throw new BridgeError('ERR_PROTOCOL', '图片上传缺少最终确认，发送结果未知');
             ack = final;
           }
+          if (!ack) throw new BridgeError('ERR_PROTOCOL', '未取得发送回执，结果未知');
           const observedAt = Date.now();
           ids.push(ack.id); receipts.push({ time: ack.time, observedAt }); this.sent++;
           const c = this.session.value!;

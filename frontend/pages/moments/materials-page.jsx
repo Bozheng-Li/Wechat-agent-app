@@ -7,6 +7,7 @@ import { useWorkbench } from '../../hooks/use-workbench.mjs';
 import { formatTime } from '../../shared/conversations.mjs';
 import { localDate as localDateInput } from '../../shared/local-date.mjs';
 import { ScheduleCountdown } from '../../components/schedule-countdown.jsx';
+import { materialSourceKey } from '../../../shared/moments-materials.mjs';
 
 const blank = () => ({ title: '', text: '', url: '', enabled: true, expiresAt: null, imageUse: 'publish', imageOrigin: 'unknown' });
 const fieldsOf = item => Object.fromEntries(Object.keys(blank()).map(key => [key, item[key]]));

@@ -5,6 +5,7 @@ import { ChannelError, AGENT_WORKSPACE_NAME } from "../../shared/contracts.mjs";
 import { absoluteDirectory, sameDirectory, withinDirectory, writableDirectory } from "./paths.mjs";
 import { ConfigurationRepository } from '../config/repository.mjs';
 import { recoverConfigurationTransaction } from '../config/transaction.mjs';
+import { acquireLock } from './locks.mjs';
 
 const LOCATION = 'location.json';
 const MIGRATION_LOCK = '.workspace-migration.lock';
@@ -70,7 +71,7 @@ function derived(root) {
 }
 
 /** A missing pointer means first use; a broken pointer must never create an empty account. */
-export function readWorkspaceLocation(bootstrap) {
+export function readWorkspaceLocation(bootstrap, { lockedRoot } = {}) {
   const base = absoluteDirectory(bootstrap, '工作区引导目录');
   try {
     plainPath(base, { directory: true, missing: true });
@@ -90,21 +91,26 @@ export function readWorkspaceLocation(bootstrap) {
       throw failure('WORKSPACE_LOCATION_INVALID', '工作区位置记录格式不正确，未创建空数据；请检查 location.json');
     const root = absoluteDirectory(location.root, '工作区目录');
     plainPath(root, { directory: true });
-    recoverConfigurationTransaction(root);
-    const state = parseJson(
-      optionalBytes(path.join(root, STATE)) || Buffer.alloc(0),
-      'WORKSPACE_LOCATION_INVALID',
-      '已设置的工作区状态文件无法读取，未切换到空数据；请恢复原目录'
-    );
-    if (
-      !object(state) ||
-      ![1, 2].includes(state.version) ||
-      (state.configurationVersion !== 1 && !object(state.accounts)) ||
-      (location.storeId !== undefined && state.storeId !== location.storeId)
-    )
-      throw failure('WORKSPACE_LOCATION_INVALID', '工作区状态与位置记录不匹配，未载入其他账号的数据');
-    if (state.configurationVersion === 1) new ConfigurationRepository(root, state.storeId, state);
-    return fs.realpathSync(root);
+    // Another bootstrap may point here while its runtime is committing settings.
+    // Recovery writes files, so it needs the same ownership as StateStore startup.
+    const lock = !sameDirectory(root, base) && (!lockedRoot || !sameDirectory(root, lockedRoot)) ? acquireLock(root) : null;
+    try {
+      recoverConfigurationTransaction(root);
+      const state = parseJson(
+        optionalBytes(path.join(root, STATE)) || Buffer.alloc(0),
+        'WORKSPACE_LOCATION_INVALID',
+        '已设置的工作区状态文件无法读取，未切换到空数据；请恢复原目录'
+      );
+      if (
+        !object(state) ||
+        ![1, 2].includes(state.version) ||
+        (state.configurationVersion !== 1 && !object(state.accounts)) ||
+        (location.storeId !== undefined && state.storeId !== location.storeId)
+      )
+        throw failure('WORKSPACE_LOCATION_INVALID', '工作区状态与位置记录不匹配，未载入其他账号的数据');
+      if (state.configurationVersion === 1) new ConfigurationRepository(root, state.storeId, state);
+      return fs.realpathSync(root);
+    } finally { lock?.release(); }
   } catch (error) {
     if (error instanceof ChannelError || (error?.name === 'ChannelError' && typeof error.code === 'string'))
       throw error;
@@ -402,7 +408,7 @@ export function migrateWorkspaceRoot({ bootstrap, store, targetRoot }) {
   plainPath(base, { directory: true });
   plainPath(source, { directory: true });
   plainPath(target, { directory: true, missing: true });
-  if (!sameDirectory(readWorkspaceLocation(base), source))
+  if (!sameDirectory(readWorkspaceLocation(base, { lockedRoot: source }), source))
     throw failure('WORKSPACE_LOCATION_CHANGED', '工作区位置已由其他实例修改，请重新启动应用后再迁移');
   const description = describeWorkspace(source, store);
   if (sameDirectory(source, target)) {

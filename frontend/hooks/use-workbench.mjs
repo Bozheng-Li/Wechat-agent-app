@@ -107,11 +107,14 @@ export function useWorkbench(rpc, accountId, endpoint, refreshKey = '', pollMs =
     loading,
     refreshError,
     execute,
-    refresh: (preserveFeedback = false) => preserveFeedback === true
-      ? load(AbortSignal.timeout(10000)).catch(() => null)
-      : execute(endpoint, {}, false).then((value) => {
-        if (value) setData(value);
-      }),
+    refresh: (preserveFeedback = false) => {
+      if (preserveFeedback === true) return load(AbortSignal.timeout(10000)).catch(() => null);
+      const pending = execute(endpoint, {}, false), epoch = generation.current, read = reads.current;
+      return pending.then((value) => {
+        if (value && live.current && epoch === generation.current && read === reads.current) setData(value);
+        return value;
+      });
+    },
     cancel: () => current.current?.abort(),
     setData,
   };

@@ -93,9 +93,40 @@ test('check turns an unreachable feed into a short retryable error', async t => 
     currentVersion: '0.1.1-preview.1',
     feedURL: 'http://127.0.0.1:1/latest.yml',
     directory,
-    fetchImpl: async () => ({ ok: true, text: async () => 'version: nope' }),
+    fetchImpl: async () => new Response('version: nope'),
   });
   await assert.rejects(broken.check(), { code: 'UPDATE_FEED_INVALID' });
+});
+
+test('an oversized update feed is stopped before parsing and does not wait for a stalled cancel hook', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-update-feed-limit-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  let cancelled = false;
+  const fetchImpl = async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array(1024 * 1024 + 1)); },
+    cancel() { cancelled = true; return new Promise(() => {}); },
+  }));
+  const updater = createUpdater({ currentVersion: '0.1.1-preview.1', feedURL: 'https://updates.example/latest.yml', fetchImpl, directory });
+  let timer;
+  const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('feed reader waited for stalled cancellation')), 2000); });
+  try { await assert.rejects(Promise.race([updater.check(), deadline]), { code: 'UPDATE_FEED_INVALID' }); }
+  finally { clearTimeout(timer); }
+  assert.equal(cancelled, true);
+});
+
+test('an oversized declared update feed is cancelled before its body is read', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-update-feed-header-limit-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  let reads = 0, cancelled = false;
+  const body = new ReadableStream({
+    pull(controller) { reads++; controller.enqueue(new Uint8Array([0x78])); },
+    cancel() { cancelled = true; },
+  });
+  const updater = createUpdater({ currentVersion: '0.1.1-preview.1', feedURL: 'https://updates.example/latest.yml',
+    fetchImpl: async () => new Response(body, { headers: { 'content-length': String(1024 * 1024 + 1) } }), directory });
+  await assert.rejects(updater.check(), { code: 'UPDATE_FEED_INVALID' });
+  assert.equal(cancelled, true);
+  assert(reads <= 1, 'oversized feed body should not be consumed');
 });
 
 test('download verifies the installer digest, reports progress and only installs that file', async t => {
@@ -124,6 +155,32 @@ test('download verifies the installer digest, reports progress and only installs
   assert.equal(launched[0].options.detached, true);
   assert.throws(() => updater.install(path.join(directory, 'other.exe'), () => ({ unref() {} })), { code: 'UPDATE_NO_PACKAGE' });
   assert.throws(() => createUpdater({ currentVersion: '0.1.2-preview.1', feedURL: feed.url, directory }).install(), { code: 'UPDATE_NO_PACKAGE' });
+});
+
+test('cancelling while the final full-download write finishes never publishes an installer', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-update-final-write-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const bytes = crypto.randomBytes(96 * 1024), name = 'Wechat-Agent-App-0.1.2-preview.1-Setup.exe';
+  const feedURL = 'https://updates.example/releases/latest.yml', fileURL = new URL(name, feedURL).href;
+  const fetchImpl = async address => address === feedURL
+    ? new Response(latestYml({ version: '0.1.2-preview.1', name, bytes }), { status: 200 })
+    : address === fileURL ? new Response(bytes, { status: 200, headers: { 'content-length': String(bytes.length) } })
+      : new Response('', { status: 404 });
+  const updater = createUpdater({ currentVersion: '0.1.1-preview.1', feedURL, fetchImpl, directory });
+  let cancelled = false;
+  const original = fs.createWriteStream.bind(fs);
+  const mock = t.mock.method(fs, 'createWriteStream', (file, options) => {
+    const stream = original(file, options);
+    stream.once('finish', () => { cancelled = true; updater.cancel(); });
+    return stream;
+  });
+  await assert.rejects(updater.download(), { code: 'UPDATE_CANCELLED' });
+  mock.mock.restore();
+  assert.equal(cancelled, true);
+  const updates = path.join(directory, 'updates');
+  assert.equal(fs.existsSync(path.join(updates, name)), false);
+  assert.equal(fs.readdirSync(updates).some(value => value.endsWith('.part')), false);
+  assert.equal(updater.state().downloading, false);
 });
 
 test('a mismatched installer is rejected and leaves nothing behind', async t => {
@@ -292,6 +349,31 @@ test('a missing cached blockmap is recovered from the release list', async t => 
   assert.equal(stats.fullRequests, 0);
   assert.deepEqual(fs.readFileSync(result.path), fixture.bytes);
   assert.ok(fs.existsSync(path.join(fixture.updates, fixture.oldName + '.blockmap')), 'the recovered blockmap is cached');
+});
+
+test('cancelling while looking up a missing old blockmap aborts the release-list request', async t => {
+  const fixture = prepareDelta(t);
+  fs.rmSync(path.join(fixture.updates, fixture.oldName + '.blockmap'));
+  const started = Promise.withResolvers();
+  let releaseSignal;
+  const { fetchImpl: baseFetch } = deltaFetch(fixture);
+  const fetchImpl = (address, init = {}) => {
+    if (address !== RELEASES_API) return baseFetch(address, init);
+    releaseSignal = init.signal;
+    started.resolve();
+    return new Promise((_, reject) => {
+      const abort = () => reject(Object.assign(new Error('release lookup aborted'), { name: 'AbortError' }));
+      if (init.signal?.aborted) abort(); else init.signal?.addEventListener('abort', abort, { once: true });
+    });
+  };
+  const updater = createUpdater({ currentVersion: '0.1.6', feedURL: fixture.feedURL, fetchImpl, directory: fixture.directory });
+  const pending = updater.download();
+  await started.promise;
+  updater.cancel();
+  assert.equal(releaseSignal.aborted, true);
+  await assert.rejects(pending, { code: 'UPDATE_CANCELLED' });
+  assert.equal(fs.existsSync(path.join(fixture.updates, fixture.newName + '.part')), false);
+  assert.equal(fs.existsSync(path.join(fixture.updates, fixture.newName)), false);
 });
 
 test('blockmap plans copy identical blocks and coalesce changed ones into one range', () => {

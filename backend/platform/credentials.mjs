@@ -20,6 +20,20 @@ export class CredentialStore {
     fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
     atomicBytes(this.file(reference), encrypted);
   }
+  async snapshot(reference) {
+    const file = this.file(reference);
+    try { return fs.readFileSync(file); }
+    catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  }
+  async restore(reference, ciphertext) {
+    const file = this.file(reference);
+    if (ciphertext === null) {
+      if (!await this.delete(reference)) throw new ChannelError('CREDENTIAL_RESTORE_FAILED', '无法恢复原 API Key 状态');
+      return;
+    }
+    fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
+    atomicBytes(file, ciphertext);
+  }
   async delete(reference) {
     const file = this.file(reference);
     try { fs.rmSync(file, { force: true }); return true; } catch { return false; }

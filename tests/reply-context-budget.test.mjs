@@ -101,6 +101,6 @@ test('a late matching excerpt retains the speaker and time of its original sourc
   assert.equal(excerpt.time, 1794040000000);
   assert.equal(excerpt.senderId, 'alice');
   assert.equal(excerpt.speaker, '阿禾');
-  assert(excerpt.excerpt.includes('采购预算更正为980元'));
+  assert(excerpt.text.includes('采购预算更正为980元'));
   assert(result.text.length <= 2200);
 });

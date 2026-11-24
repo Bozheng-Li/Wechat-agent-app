@@ -14,6 +14,8 @@ export function stickerDescriptions(text, count) {
   return values.map(value => ({ name: value.name.trim(), description: value.description.trim(), usage: value.usage.trim(), tags: [...new Set(value.tags.map(tag => tag.trim()))] }));
 }
 
+const sameAssetRevision = (current, captured) => current && current.instanceId === captured.instanceId && current.revision === captured.revision;
+
 // Understanding saved stickers is separate from reading incoming chat images.
 // The background service and the owner's explicit action share the same
 // revision checks, so a late model response cannot undo edits or deletion.
@@ -61,7 +63,7 @@ export async function describeAssets(library, id, assetIds, runner, signal, { as
           const record = library.account(id, true, next);
           for (const item of loaded) {
             const asset = record.assets.find(value => value.id === item.asset.id); committed.completed++;
-            if (!asset || asset.revision !== item.asset.revision) { committed.skipped++; continue; }
+            if (!sameAssetRevision(asset, item.asset)) { committed.skipped++; continue; }
             const caption = captions?.[usable.findIndex(value => value.asset.id === asset.id)], failure = item.failure || modelError;
             const valid = kind === 'sticker' ? !!caption?.description : typeof caption === 'string' && caption.trim() && caption.length <= 1600;
             if (!failure && valid) {
@@ -89,7 +91,7 @@ export async function describeAssets(library, id, assetIds, runner, signal, { as
         const record = library.account(id, true, next);
         for (const original of activeTargets) {
           const asset = record.assets.find(value => value.id === original.id);
-          if (!asset || asset.revision !== original.revision) continue;
+          if (!sameAssetRevision(asset, original)) continue;
           asset.descriptionError = '素材理解超时，可稍后重试或手动填写含义与适用情景';
           asset.descriptionAttemptedAt = library.now(); asset.revision++; asset.updatedAt = library.now();
         }

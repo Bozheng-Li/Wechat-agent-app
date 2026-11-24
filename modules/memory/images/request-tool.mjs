@@ -182,6 +182,7 @@ export function conversationImageTool(
             key: candidate.entry.key,
             resourceId: candidate.image.resourceId,
             entry: candidate.entry,
+            imageMemoryId: attachment?.imageMemoryId || candidate.image.imageMemoryId,
             question: args.question.trim(),
           },
           executionSnapshot: execution.executionSnapshot,

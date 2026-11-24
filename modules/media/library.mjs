@@ -141,6 +141,7 @@ export class MediaLibrary {
       for (const asset of record.assets)
         if (
           !/^[a-f0-9]{64}$/.test(asset.id) ||
+          (asset.instanceId !== undefined && (typeof asset.instanceId !== 'string' || !/^[a-f0-9-]{36}$/.test(asset.instanceId))) ||
           (!(asset.bytes === 0 && validStickerMd5(asset.nativeSticker?.md5)) && (!IMAGE_TYPES.has(asset.mediaType) || !['png', 'jpg', 'gif', 'webp'].includes(asset.extension))) ||
           (asset.nativeSticker !== undefined && (!validStickerMd5(asset.nativeSticker?.md5) || typeof asset.nativeSticker.favorite !== 'boolean')) ||
           (asset.contentSha256 !== undefined && !/^[a-f0-9]{64}$/.test(asset.contentSha256)) ||
@@ -210,12 +211,9 @@ export class MediaLibrary {
   }
   packs(id) {
     const record = this.account(id);
-    const known = new Set();
-    const imported = new Map(
-      Object.entries(record.packs || {}).filter(([id]) => !known.has(id) && !id.startsWith('builtin-'))
-    );
+    const imported = new Map(Object.entries(record.packs || {}).filter(([id]) => !id.startsWith('builtin-')));
     for (const asset of record.assets)
-      if (!known.has(assetPack(asset)) && !imported.has(assetPack(asset)))
+      if (!imported.has(assetPack(asset)))
         imported.set(assetPack(asset), { name: '我导入的图片', enabled: true });
     const counts = (packId) => {
       const assets = record.assets.filter((asset) => assetPack(asset) === packId);
@@ -522,6 +520,7 @@ export class MediaLibrary {
         content: image.data,
         asset: {
           id: hash,
+          instanceId: randomUUID(),
           name: image.metadata?.name ?? basename,
           description: image.metadata?.description ?? '',
           usage: image.metadata?.usage ?? '',
@@ -773,6 +772,11 @@ export class MediaLibrary {
   }
   describe(id, assetIds, runner, signal, options) { return describeAssets(this, id, assetIds, runner, signal, options); }
   close() {
-    for (const upload of [...this.uploads.values()]) this.abortUpload(upload.accountId, upload.id);
+    let cleanupError;
+    for (const upload of [...this.uploads.values()]) {
+      try { this.abortUpload(upload.accountId, upload.id); }
+      catch (error) { cleanupError ??= error; }
+    }
+    if (cleanupError) throw cleanupError;
   }
 }

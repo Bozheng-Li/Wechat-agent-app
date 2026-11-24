@@ -85,7 +85,7 @@ async function responseJSON(response, signal) {
 
 /** Independent search credentials; a chat credential is never copied to a new endpoint. */
 export class SearchService {
-  constructor(ctx, { fetchImpl = globalThis.fetch, loadDeepSeek, attemptTimeoutMs = TIME_DEFAULTS.searchTimeoutSeconds * 1000, getAttemptTimeoutMs } = {}) {
+  constructor(ctx, { fetchImpl = globalThis.fetch, attemptTimeoutMs = TIME_DEFAULTS.searchTimeoutSeconds * 1000, getAttemptTimeoutMs } = {}) {
     this.ctx = ctx;
     this.fetchImpl = fetchImpl;
     this.attemptTimeoutMs = attemptTimeoutMs;

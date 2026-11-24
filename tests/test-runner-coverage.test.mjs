@@ -4,27 +4,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// `scripts/test.mjs` runs an explicit list, so a new suite is invisible to
-// `npm test` until someone remembers to add it — 64 of the 132 suites were in
-// that state, including regressions that would have caught shipping bugs. This
-// guard pins the current gap: adding a suite now either wires it in or is
-// rejected, and shrinking the list requires deliberately editing this file.
+// The runner discovers app-* suites and explicitly registers shared suites.
+// Keep the remaining legacy/integration fixture gap visible: a new suite must
+// be wired in or deliberately listed here. Verified standalone migrations leave
+// this list; historical host/evaluation fixtures are not silently deleted.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const UNWIRED = [
-  'agent-settings', 'agent-task-boundaries', 'agent-workspace', 'dsh-plugin', 'empty-response-recovery', 'execution-traces-instrument',
-  'factual-search-policy', 'identity-persona', 'ignored-references', 'image-generation-providers',
-  'image-generation-response', 'image-session', 'live-model-audit-settings', 'long-term-memory',
-  'media-conversion', 'memory-behavior-audit', 'memory-compaction-reliability', 'memory-integrity',
-  'memory-quality', 'memory-tool-combined', 'model-capability-settings', 'model-info',
-  'model-output-tokens', 'model-reasoning-runner', 'model-reasoning-selection', 'module-acceptance',
-  'moments-interactions-rpc', 'moments-like-requests', 'moments-likes-rpc', 'moments-protocol',
-  'on-demand-image-understanding', 'persona-delivery',
-  'persona-migrations', 'plugin-service', 'progressive-context', 'progressive-retrieval-v12',
-  'prompt-admin-notes-live-cases', 'prompt-composition', 'remote-administrators',
-  'remote-task-status', 'reply-review-final', 'reply-review-regressions',
+  // Retired host adapters or mixed fixtures still awaiting standalone migration.
+  'agent-settings', 'agent-task-boundaries', 'agent-workspace', 'dsh-plugin', 'empty-response-recovery',
+  'model-output-tokens', 'model-reasoning-runner', 'module-acceptance',
+  'moments-interactions-rpc', 'moments-like-requests', 'moments-likes-rpc', 'persona-delivery',
+  'plugin-service', 'prompt-composition', 'remote-administrators', 'remote-task-status',
   'request-context', 'request-metrics-isolation', 'runtime-startup', 'runtime-workspace',
-  'source-structure', 'specialized-prompts', 'vision-routing', 'wechat-emoji-vision',
-  'workbench-deletion', 'workbench-store-compatibility', 'workbench',
+  'source-structure', 'wechat-emoji-vision', 'workbench-deletion', 'workbench',
+  // Private evaluation-script gates need a separate opt-in/available-helper target.
+  'live-model-audit-settings', 'memory-behavior-audit', 'prompt-admin-notes-live-cases',
 ];
 
 function suiteNames() {

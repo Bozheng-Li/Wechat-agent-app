@@ -6,6 +6,7 @@ import { NATURAL_REASONS } from "./natural-chat.mjs";
 import { matches } from "./helpers.mjs";
 import { remoteCommand } from '../remote/commands/index.mjs';
 import { naturalRemoteRequest } from '../remote/intent/index.mjs';
+import { remoteAuthorized } from '../remote/authorization/policy.mjs';
 import { unavailableMessage, UNAVAILABLE_MESSAGE_REASON, UNAVAILABLE_MESSAGE_REPLY } from '../../shared/message-content.mjs';
 import { conversationAuthorized, conversationEligible } from '../../shared/authorization.mjs';
 
@@ -138,8 +139,12 @@ export function receiveMessage(channel, message, accountId) {
     const requestedText = parsed.text ?? message.message?.filter(segment => segment.type === 'text').map(segment => segment.data?.text ?? '').join('').trim();
     // Remote administrator queries keep their own route so their status data
     // never enters ordinary chat history or model memory.
-    const remote = remoteCommand(requestedText) ?? naturalRemoteRequest(requestedText);
-    if (remote && ![10000, 10002].includes(message.messageType)) {
+    const command = remoteCommand(requestedText),
+      remote = command ?? naturalRemoteRequest(requestedText);
+    // Only authorized administrators may bypass a group's normal wake-up gate
+    // with a natural status question; other messages keep their normal routing.
+    if (remote && ![10000, 10002].includes(message.messageType) &&
+        (command || message.chatType === 'private' || parsed.trigger || remoteAuthorized(channel, record))) {
       record.question = requestedText;
       record.mode = 'default';
       record.remoteQuery = remote.action;

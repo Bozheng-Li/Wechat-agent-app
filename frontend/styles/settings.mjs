@@ -80,6 +80,7 @@ export const settingsCss = `
 .wa-panel .wa-persona-chat>.wa-alert{margin:8px 18px}
 @media(max-width:1000px){.wa-panel .wa-persona-pane,.wa-panel .wa-persona-chat-pane{max-width:none}.wa-panel .wa-persona-chat-log{height:360px}}
 
+.wa-panel .wa-persona-history-diff,.wa-panel .wa-persona-history-preview{max-height:360px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;line-height:1.7;margin-top:12px}
 .wa-panel .wa-editor-identity{padding:0 0 21px;border-bottom:1px solid var(--wa-border-soft);margin-bottom:24px}
 .wa-panel .wa-editor-identity>summary{display:flex;align-items:center;gap:13px;list-style:none}
 .wa-panel .wa-editor-identity>summary::-webkit-details-marker{display:none}

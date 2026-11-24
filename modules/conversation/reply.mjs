@@ -22,6 +22,7 @@ import { momentsPublishingTools } from '../tools/moments-publishing.mjs';
 import { timeLimitMs } from '../../shared/time-settings.mjs';
 import { replySegments, splitChatReply } from '../../shared/chat-reply-split.mjs';
 import { personRoleCardTool, personRoleContext } from '../memory/roles/tool.mjs';
+import { inspectAssetImage } from '../media/image-format.mjs';
 
 export async function processReply(channel, item) {
   const { record } = item;
@@ -226,11 +227,7 @@ export async function processReply(channel, item) {
             (!item.scheduled && !item.ambient && item.mode !== 'participate' ? 1 : 0)
           : Infinity;
         const requestedImage = !item.naturalDecision && /表情包|发(?:一)?(?:张|个).{0,12}(?:图|表情)|配图|图片回复/u.test(item.text);
-        if (
-          library.settings.enabled &&
-          library.counts.enabled
-        )
-        {
+        if (library.settings.enabled) {
           const assertMediaAllowed = () => {
                 controller.signal.throwIfAborted();
                 channel.assertAllowed(item);
@@ -257,20 +254,24 @@ export async function processReply(channel, item) {
           if (!item.naturalDecision && generation?.enabled && generation.credentialConfigured)
             tools.push(imageGenerationTool({ imageGeneration: channel.imageGeneration, library: channel.library,
               scope, select: selectMedia, assertAllowed: assertMediaAllowed }));
-          const suggestion = channel.library.replyStickerCandidates(record.accountId, {
-            ...options, text: item.text, history, names: [persona.name, ...(persona.aliases || [])], limit: 4,
-          });
-          if (suggestion.eligibleCount) {
-            const candidates = suggestion.candidates.map(asset => ({ id: asset.id, name: asset.name,
-              usage: asset.usage || '', description: asset.description || '', tags: asset.tags || [] }));
-            tools.push(...stickerReplyTools(channel.library, scope, assertMediaAllowed, selectMedia, { ...options, candidates }));
+          // Generation can populate an empty library; selecting existing assets
+          // still requires an enabled asset and keeps the ordinary spacing gate.
+          if (library.counts.enabled) {
+            const suggestion = channel.library.replyStickerCandidates(record.accountId, {
+              ...options, text: item.text, history, names: [persona.name, ...(persona.aliases || [])], limit: 4,
+            });
+            if (suggestion.eligibleCount) {
+              const candidates = suggestion.candidates.map(asset => ({ id: asset.id, name: asset.name,
+                usage: asset.usage || '', description: asset.description || '', tags: asset.tags || [] }));
+              tools.push(...stickerReplyTools(channel.library, scope, assertMediaAllowed, selectMedia, { ...options, candidates }));
+            }
+            channel.store.update(record, { stickerContext: {
+              eligible: suggestion.eligibleCount, candidates: suggestion.candidates.length, relevant: suggestion.relevantCount,
+              cooldown: options.cooldown, explicitRequest: options.explicitRequest, mode: item.naturalDecision ? 'natural' : 'reply',
+            } });
+            if (!item.naturalDecision && (requestedImage || sinceMedia >= library.settings.minGapMessages) && channel.library.search(record.accountId, '', { kind: 'image', limit: 1 }).length)
+              tools.push(mediaReplyTool(channel.library, scope, assertMediaAllowed, selectMedia, { ...options, imagesOnly: true }));
           }
-          channel.store.update(record, { stickerContext: {
-            eligible: suggestion.eligibleCount, candidates: suggestion.candidates.length, relevant: suggestion.relevantCount,
-            cooldown: options.cooldown, explicitRequest: options.explicitRequest, mode: item.naturalDecision ? 'natural' : 'reply',
-          } });
-          if (!item.naturalDecision && (requestedImage || sinceMedia >= library.settings.minGapMessages) && channel.library.search(record.accountId, '', { kind: 'image', limit: 1 }).length)
-            tools.push(mediaReplyTool(channel.library, scope, assertMediaAllowed, selectMedia, { ...options, imagesOnly: true }));
         }
         const onDemand = item.config.memoryMode === 'on-demand';
         const memoryReadResults = [];
@@ -591,7 +592,6 @@ export async function processReply(channel, item) {
       const bytes = Buffer.from(encoded || '', 'base64');
       if (!bytes.length || bytes.length > 10 * 1024 * 1024 || bytes.toString('base64') !== encoded)
         throw new ChannelError('MEDIA_INVALID', '图片内容无效或超过限制，整轮尚未发送');
-      const { inspectAssetImage } = await import('../media/image-format.mjs');
       const info = inspectAssetImage(bytes);
       if (!['image/png', 'image/jpeg'].includes(info.mediaType) || info.mediaType !== part.data.mediaType || status.imageUploadReady === false)
         throw new ChannelError('MEDIA_INVALID', '图片格式或发送权限无效，整轮尚未发送');

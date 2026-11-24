@@ -17,6 +17,7 @@ export function purgeConversationData(channel, scopes) {
       throw new Error('会话档案的归属不匹配，未删除其他数据');
     return { ...scope, ...selector, ...row };
   });
+  const cleanup = [];
   for (const row of removed) {
     const selector = info(row.accountId, row.chatType, row.peerId), key = selector.key;
     const indexed = memory.index.conversations[key];
@@ -38,10 +39,9 @@ export function purgeConversationData(channel, scopes) {
       for (const context of Object.keys(view.sessions)) { delete store.data.sessions[context]; store.contextOwners.delete(context); }
       const records = new Set(view.records); store.data.records = store.data.records.filter(record => !records.has(record));
     }
-    for (const { directory, file } of archiveCopies(store, row)) {
-      unlinkOwned(directory, file);
-      if (!fs.readdirSync(directory).length) fs.rmdirSync(directory);
-    }
+    // The durable index must stop referencing a snapshot before it disappears.
+    // The revocation journal keeps these directories for retry after a restart.
+    cleanup.push(...archiveCopies(store, row));
     store.views.delete(key); store.written.delete(key);
     delete store.data.conversations[key]; delete store.data.conversationConfigs[key];
   }
@@ -105,5 +105,9 @@ export function purgeConversationData(channel, scopes) {
     }
   }
   memory.saveIndex(); store.save();
+  for (const { directory, file } of cleanup) {
+    unlinkOwned(directory, file);
+    if (!fs.readdirSync(directory).length) fs.rmdirSync(directory);
+  }
   return removed.length;
 }

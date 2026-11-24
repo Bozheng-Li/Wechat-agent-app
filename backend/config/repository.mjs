@@ -167,7 +167,6 @@ export class ConfigurationRepository {
       }
       return result;
     };
-    next.persona = persona(next.persona, 'personas/default');
     if (Array.isArray(next.personas) && next.personas.length) {
       next.personas = next.personas.map(entry => ({
         id: entry.id, name: entry.name, source: entry.source, createdAt: entry.createdAt,
@@ -180,6 +179,7 @@ export class ConfigurationRepository {
       // Reuse the active entry's encoded block so both fields share one prompt file.
       next.persona = active.persona;
     } else {
+      next.persona = persona(next.persona, 'personas/default');
       delete next.personas;
       delete next.activePersonaId;
     }

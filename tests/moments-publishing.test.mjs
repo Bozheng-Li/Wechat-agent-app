@@ -382,8 +382,9 @@ test('saved successful ACK survives cancellation and a sending record is recover
   assert.throws(() => f.channel.moments.lookupOwnerReceipt({ ...query, text: '篡改正文' }, accountId, run.requestId));
 });
 
-async function uncertainPublication(t, { evidence = true, labels = true } = {}) {
+async function uncertainPublication(t, { evidence = true, labels = true, publishScope } = {}) {
   const f = fixture(t), settings = { blockedLabelIds: labels ? ['1'] : [], blockedUserIds: labels ? [] : ['alice'] };
+  if (publishScope) f.store.configure(accountId, { ...f.store.settings(accountId), publishScope });
   const draft = await f.manager.preview(accountId, settings, 'uncertain-privacy', signal());
   const post = { accountId, postId: '91001', createdAt: Math.floor(f.now() / 1000), text: draft.text,
     imageCount: 0, contentAvailable: true, deleted: false, audienceComplete: true, blockedUserIds: ['alice'] };
@@ -440,13 +441,21 @@ test('ret -2 during publication verification never becomes proof of deletion or 
   assert.equal(f.writes.length, 1); assert.match(result.message, /尚不能确认/);
 });
 
-test('legacy privacy cannot confirm authorisation without its original snapshot, while saved user exclusions can be checked', async t => {
-  for (const [labels, evidence] of [[true, false], [false, false], [false, true]]) {
-    const f = await uncertainPublication(t, { evidence, labels });
+test('legacy privacy needs live identity and mode-specific audience evidence without reconstructing old label membership', async t => {
+  for (const [labels, evidence, publishScope, live, confirmed, expectedState] of [
+    [true, false, 'blocked-list', false, false, 'unknown'],
+    [true, false, 'blocked-list', true, false, 'published-unverified'],
+    [false, false, 'blocked-list', true, true, 'published'],
+    [false, false, 'authorized', true, false, 'published-unverified'],
+    [false, true, 'authorized', true, true, 'published'],
+  ]) {
+    const f = await uncertainPublication(t, { evidence, labels, publishScope });
     f.channel.momentsAutomation.remember(accountId, [{ ...f.post, id: f.post.postId, author: { userId: accountId } }]);
+    if (live) f.channel.transport.readMoments = async args => ({ accountId, action: args.query.action, source: 'wechat-sns-live',
+      items: [{ ...f.post, id: f.post.postId, author: { userId: accountId } }], nextCursor: null });
     f.channel.transport.readMomentsAudience = async () => { throw Error('Do not reconstruct an old label with new members'); };
     const result = await f.manager.reconcile(accountId, f.run.id, signal());
-    assert.equal(result.confirmed, evidence); assert.equal(f.run.state, evidence ? 'published' : 'published-unverified'); assert.equal(f.writes.length, 1);
+    assert.equal(result.confirmed, confirmed); assert.equal(f.run.state, expectedState); assert.equal(f.writes.length, 1);
   }
 });
 

@@ -47,6 +47,18 @@ test('favorite syncing keeps native-only references, hydrates originals and neve
   f.library.remove(f.accountId, [f.library.list(f.accountId).items[0].id]); gate.resolve(); await f.service.whenIdle();
   assert.equal(f.library.list(f.accountId).total, 0); assert.equal((await f.service.sync(f.accountId)).skipped, 1);
 });
+test('favorite sync upgrades a chat thumbnail to the verified original exactly once', async t => {
+  const f = fixture(t), digest = md5(f.content), preview = png([0, 0, 255]);
+  const { asset } = f.library.saveWechatSticker(f.accountId, { source: 'chat', message: f.message, md5: digest, content: preview, quality: 'thumbnail' });
+  f.library.edit(f.accountId, asset.id, { name: '手动命名' });
+  f.transport.readStickers = async () => ({ complete: true, items: [{ md5: digest, previewAvailable: true }] });
+  let reads = 0; f.transport.readStickerContent = async () => { reads++; return { stickerMd5: digest, data: f.content.toString('base64'), quality: 'original' }; };
+  await f.service.sync(f.accountId); await f.service.whenIdle();
+  const stored = f.library.getContent(f.accountId, asset.id);
+  assert.equal(stored.previewQuality, 'original'); assert.equal(stored.data, f.content.toString('base64')); assert.equal(stored.name, '手动命名');
+  await f.service.sync(f.accountId); await f.service.whenIdle(); assert.equal(reads, 1);
+});
+
 test('a stale background preview cannot restore a favorite removed in a later complete snapshot', async t => {
   const f = fixture(t), digest = md5(f.content), gate = Promise.withResolvers(); let listed = true;
   f.transport.readStickers = async () => ({ complete: true, items: listed ? [{ md5: digest, previewAvailable: true }] : [] });

@@ -30,6 +30,15 @@ __pycache__/
 /ui/
 /artifacts/
 
+# Local audit and experiment reports are kept outside the public source history.
+/docs/code-review.md
+/docs/code-audit-*.md
+/docs/context-compaction-*.md
+/docs/hana-*.md
+/docs/persona-history-and-release-checks.md
+/experiments/**/*.md
+/experiments/**/README.md
+
 # Local-only persona experiments may reference private archives/provider routes.
 /scripts/persona-comparison-live.cjs
 /scripts/persona-comparison-live.mjs

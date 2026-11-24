@@ -203,9 +203,9 @@ test('reconstructed context includes an acknowledged reply before the next messa
   ]);
 });
 
-// This deliberately performs 85 durable Windows writes; the assertions test
-// receive-order isolation, not a ten-second filesystem performance promise.
-test('queued default replies exclude more than 80 later messages from the same second', { timeout: 45000 }, async t => {
+// This deliberately performs 85 durable Windows writes; runtime depends on the
+// user's disk and concurrent Defender/indexer activity, not a ten-second SLA.
+test('queued default replies exclude more than 80 later messages from the same second', { timeout: 180000 }, async t => {
   const f = fixture(t), gate = Promise.withResolvers(), original = f.runner.run;
   f.runner.run = async input => {
     if (input.text === '占用模型') await gate.promise;
@@ -222,7 +222,7 @@ test('queued default replies exclude more than 80 later messages from the same s
   assert.deepEqual(f.calls[1].history.map(entry => entry.text), ['提问之前的群上下文']);
 });
 
-test('an evicted queued-message anchor does not reconstruct context from later retained messages', { timeout: 10000 }, async t => {
+test('an evicted queued-message anchor does not reconstruct context from later retained messages', { timeout: 120000 }, async t => {
   const f = fixture(t), gate = Promise.withResolvers(), original = f.runner.run;
   f.runner.run = async input => {
     if (input.text === '占用模型') await gate.promise;

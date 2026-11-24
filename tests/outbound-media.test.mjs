@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createCipheriv } from 'node:crypto';
+import { deflateSync } from 'node:zlib';
 import { rolldown } from 'rolldown';
 import { nativeQrSession, writeNativeQrRound } from './fixtures/native-qr-session.mjs';
 import { replySegments, splitChatReply } from '../shared/chat-reply-split.mjs';
@@ -22,7 +24,24 @@ try {
   assert.equal(output.length, 1);
   api = await import(`data:text/javascript;base64,${Buffer.from(output[0].code).toString('base64')}`);
 } finally { await build.close(); }
-const { ProtocolBackend, BridgeError, fields, bytes, num, unstring, ld, fv, vi, readVi, encodeFrame, imageUploadRequest, imageUploadResponse, IMAGE_CHUNK_BYTES, FILE_CHUNK_BYTES, fileUploadRequest, fileUploadResponse, fileMessageRequest, fileMessageResponse, requestFileCgi, encodeCgiBody, decodeCgiBody } = api;
+const { ProtocolBackend, BridgeError, fields, bytes, num, unstring, ld, fv, vi, readVi, encodeFrame, decodeFrame, imageUploadRequest, imageUploadResponse, IMAGE_CHUNK_BYTES, FILE_CHUNK_BYTES, fileUploadRequest, fileUploadResponse, fileMessageRequest, fileMessageResponse, requestFileCgi, encodeCgiBody, decodeCgiBody } = api;
+const capture = nativeQrSession(api);
+const trailingCompressedFrame = plaintext => {
+  const valid = encodeFrame(138, plaintext, capture.credential.uin, capture.credential.token, 7, capture.key, capture.s08);
+  const headerLength = valid[17] >> 2, header = valid.subarray(16, 16 + headerLength);
+  let offset = 26;
+  [, offset] = readVi(header, offset);
+  [, offset] = readVi(header, offset);
+  const [, afterLength] = readVi(header, offset);
+  const compressed = Buffer.concat([deflateSync(plaintext, { level: 9 }), Buffer.from('JUNK')]);
+  const rewritten = Buffer.concat([header.subarray(0, offset), vi(compressed.length), header.subarray(afterLength)]);
+  rewritten[1] = (rewritten.length << 2) | (header[1] & 3);
+  const cipher = createCipheriv('aes-128-cbc', capture.key, capture.key);
+  const encrypted = Buffer.concat([cipher.update(compressed), cipher.final()]);
+  const prefix = Buffer.from(valid.subarray(0, 16));
+  prefix.writeUInt32BE(prefix.length + rewritten.length + encrypted.length, 0);
+  return Buffer.concat([prefix, rewritten, encrypted]);
+};
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jO1cAAAAASUVORK5CYII=', 'base64');
 const bigPng = Buffer.concat([png, Buffer.alloc(120_013, 0x61)]);
 const media = (content = png, mediaType = 'image/png', type = 'image') => ({ type, data: { base64: content.toString('base64'), mediaType } });
@@ -77,6 +96,11 @@ function fixture(t, respond = (cmd, body) => cmd === 110 ? imageAck(body) : cmd 
   t.after(async () => { await backend.close(); assert.equal(path.dirname(dir), tempRoot); assert.match(path.basename(dir), /^wechat-outbound-test-/); fs.rmSync(dir, { recursive: true, force: true }); });
   return { backend, calls, events, cache: () => fs.readFileSync(path.join(cacheDir, `${backend.session.value.uin}.json`), 'utf8') };
 }
+
+test('compressed protocol frames reject trailing bytes even with matching lengths and authenticated contents', () => {
+  const payload = fv(1, 7);
+  assert.throws(() => decodeFrame(trailingCompressedFrame(payload), capture.key, capture.s08), { code: 'ERR_PROTOCOL' });
+});
 
 test('multi-chunk arbitrary file is only delivered after SendAppMsg ACK, preserving bytes, name and metadata', async t => {
   const f = fixture(t), content = Buffer.alloc(120013, 0xa7), name = 'DSH 成果 & 报告.docx';

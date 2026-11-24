@@ -21,18 +21,32 @@ export class OwnerCleanup {
         // Hidden rows stay as de-duplication evidence. Each collection's `remove`
         // already strips the bulky payload (text, images, errors), so what remains is
         // a few dozen bytes per interaction rather than a copy of the conversation.
-        remove: selected => { for (const entry of selected) { entry.row.historyDeleted = true; remove?.(entry.row); } manager.save(); } };
+        remove: selected => {
+          const before = selected.map(({ row }) => ({ row, value: structuredClone(row) }));
+          try {
+            for (const { row } of selected) { row.historyDeleted = true; remove?.(row); }
+            manager.save();
+          } catch (error) {
+            // Saving is the commit point. Keep the original row objects alive
+            // while restoring their fields so the same confirmation can retry.
+            for (const { row, value } of before) {
+              for (const key of Object.keys(row)) delete row[key];
+              Object.assign(row, value);
+            }
+            throw error;
+          }
+        } };
     };
     if (kind === 'moments.publishing') {
       const manager = automation?.publishing;
       const collection = records(manager, Object.values(manager?.data.runs || {}), { label: '草稿与发布记录',
         protectedRow: row => ['generating', 'sending', 'unknown'].includes(row.state) || ['draft', 'failed'].includes(row.state) && manager.activeAccount === accountId,
-        remove: row => { if (['draft', 'failed'].includes(row.state)) row.state = 'discarded'; if (row.state !== 'published') delete row.text; delete row.sources; delete row.imagePrompt; delete row.error; },
+        remove: row => { if (['draft', 'failed'].includes(row.state)) row.state = 'discarded'; if (row.state !== 'published') delete row.text; delete row.sources; delete row.imagePrompt; delete row.error; delete row.image; },
         note: evidenceNote + '未发布的草稿会放弃，正在处理及结果不明的记录保留。' });
       const remove = collection.remove;
       collection.remove = selected => {
         const images = selected.map(entry => entry.row.image).filter(Boolean);
-        selected.forEach(entry => { delete entry.row.image; }); remove(selected);
+        remove(selected);
         let warning = '';
         for (const image of images) try { fs.unlinkSync(workPath(this.channel.store.root, image.path)); } catch (error) { if (error.code !== 'ENOENT') warning = '记录已清理，部分配图文件暂未清除'; }
         return warning;
@@ -67,11 +81,25 @@ export class OwnerCleanup {
         rows: taskViews(tasks, manager.data.runs).history.map(entry => ({ id: entry.task.id, row: entry.task, version: digest([entry.task, entry.runs]),
           protected: entry.task.state === 'running' || entry.state === 'settling' || ['unknown', 'partial'].includes(entry.result) || entry.runs.some(run => ['running', 'sending', 'generating'].includes(run.state)) })),
         remove: selected => {
-          for (const { row } of selected) {
-            row.historyClearedVersion = taskHistoryVersion(row, manager.data.runs);
-            for (const run of manager.data.runs) if (run.taskId === row.id) run.historyDeleted = true;
+          const before = [];
+          const mark = (row, key, value) => {
+            before.push({ row, key, present: Object.hasOwn(row, key), value: row[key] });
+            row[key] = value;
+          };
+          const ids = new Set(selected.map(({ row }) => row.id));
+          try {
+            for (const { row } of selected) mark(row, 'historyClearedVersion', taskHistoryVersion(row, manager.data.runs));
+            for (const run of manager.data.runs) if (ids.has(run.taskId)) mark(run, 'historyDeleted', true);
+            manager.save();
+          } catch (error) {
+            // Preserve live task/run identities and the original token's version
+            // so a failed disk write does not hide history or prevent a retry.
+            for (const { row, key, present, value } of before) {
+              if (present) row[key] = value;
+              else delete row[key];
+            }
+            throw error;
           }
-          manager.save();
         } };
     }
     if (kind === 'digests') {

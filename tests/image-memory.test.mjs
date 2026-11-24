@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { deflateSync } from 'node:zlib';
+import { stickerPng } from './fixtures/stickers.mjs';
 import { StateStore, ConversationMemory, ImageMemory, imageMemoryTool, inspectAssetImage,
   WechatChannel, createPluginService, rpcHandler, migrateWorkspaceRoot, ChannelError } from '../lib/testing.js';
 
@@ -39,6 +40,32 @@ test('originals and real image previews survive restart independently of cache, 
   const before = fs.readdirSync(f.images.directory(f.images.selector(f.scope)));
   await f.capture(); assert.equal(f.images.list(f.scope).storedCount, 1);
   assert.deepEqual(fs.readdirSync(f.images.directory(f.images.selector(f.scope))), before);
+});
+
+test('successful quality upgrades and failed index commits do not accumulate orphaned image bytes', async t => {
+  const f = fixture(t), first = await f.capture(f.scope, entry('quality-upgrade'), image('thumbnail'));
+  const directory = f.images.directory(f.images.selector(f.scope));
+  const files = () => fs.readdirSync(directory).filter(name => name.endsWith('.image') || name.endsWith('.thumbnail.png')).sort();
+  assert.equal(files().length, 2);
+  const sharper = stickerPng([0, 0, 255], 3, 3);
+  f.images.thumbnailMaker = async () => png;
+  const upgraded = await f.capture(f.scope, entry('quality-upgrade'), { data: sharper.toString('base64'), mediaType: 'image/png', quality: 'original' });
+  assert.equal(upgraded.id, first.id);
+  assert.equal(upgraded.quality, 'original');
+  assert.deepEqual(files(), [upgraded.id + '.' + upgraded.digest + '.image', upgraded.id + '.' + upgraded.thumbnailDigest + '.thumbnail.png'].sort());
+  const samePixelsNextQuality = { data: sharper.toString('base64'), mediaType: 'image/png', quality: 'full' };
+  f.images.thumbnailMaker = async () => stickerPng([255, 255, 0], 5, 5);
+  const samePixels = await f.capture(f.scope, entry('quality-upgrade'), samePixelsNextQuality);
+  assert.equal(samePixels.digest, upgraded.digest);
+  assert.equal(files().length, 2, 'replacing the thumbnail for the same pixel digest retires the prior preview');
+  const previous = f.images.content(f.scope, samePixels.id).data;
+  const save = f.images.save.bind(f.images);
+  const changedAgain = stickerPng([255, 0, 0], 4, 4);
+  f.images.save = () => { throw new ChannelError('STATE_WRITE_FAILED', 'synthetic index failure'); };
+  await assert.rejects(f.capture(f.scope, entry('quality-upgrade'), { data: changedAgain.toString('base64'), mediaType: 'image/png', quality: 'original' }), { code: 'STATE_WRITE_FAILED' });
+  assert.deepEqual(f.images.content(f.scope, samePixels.id).data, previous);
+  assert.deepEqual(files(), [samePixels.id + '.' + samePixels.digest + '.image', samePixels.id + '.' + samePixels.thumbnailDigest + '.thumbnail.png'].sort());
+  f.images.save = save;
 });
 
 test('the same source identifiers in other groups, private chats and accounts never expose each other pixels', async t => {

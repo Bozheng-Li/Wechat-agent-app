@@ -43,7 +43,8 @@ export async function readUserMomentsPage(userId: string, limit: number, previou
       invalid('好友主页返回了其他作者的动态，未合并');
     const oldest = [...result.items].sort(newestFirst).at(-1)!;
     const maxId = result.items.reduce((id, post) => BigInt(post.id) < BigInt(id) ? post.id : id, result.items[0].id);
-    if (stream.page.maxId && (BigInt(maxId) >= BigInt(stream.page.maxId) || result.items.some(post => BigInt(post.id) > BigInt(stream.page.maxId))) ||
+    const previousMaxId = stream.page.maxId;
+    if (previousMaxId && (BigInt(maxId) >= BigInt(previousMaxId) || result.items.some(post => BigInt(post.id) > BigInt(previousMaxId))) ||
         stream.boundary && result.items.some(post => newestFirst(post, stream.boundary!) < 0))
       invalid('朋友圈分页没有按发布时间向历史推进，未把旧动态当作最新');
     stream.boundary = { id: oldest.id, createdAt: oldest.createdAt };

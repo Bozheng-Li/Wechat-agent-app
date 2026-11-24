@@ -38,9 +38,14 @@ export class ModelProviders {
   constructor(root, credentials) {
     this.file = path.join(root, 'providers.json'); this.credentials = credentials; this.queue = Promise.resolve();
     this.providers = [];
+    this.pendingCredentialDeletes = new Set();
     if (fs.existsSync(this.file)) {
-      try { this.providers = JSON.parse(fs.readFileSync(this.file, 'utf8')).providers.map(validateProvider); }
-      catch { throw new ChannelError('PROVIDERS_UNREADABLE', '模型配置无法读取，原文件已保留；请检查 providers.json'); }
+      try {
+        const data = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+        this.providers = data.providers.map(validateProvider);
+        this.pendingCredentialDeletes = new Set((Array.isArray(data.pendingCredentialDeletes) ? data.pendingCredentialDeletes : [])
+          .filter(reference => typeof reference === 'string' && /^MODEL_[a-f0-9]{64}$/.test(reference)));
+      } catch { throw new ChannelError('PROVIDERS_UNREADABLE', '模型配置无法读取，原文件已保留；请检查 providers.json'); }
     }
   }
   get(id) {
@@ -48,7 +53,6 @@ export class ModelProviders {
     if (!provider) throw new ChannelError('MODEL_UNAVAILABLE', '所选模型服务已不存在，请在模型设置中重新选择');
     return structuredClone(provider);
   }
-  async list() { return { providers: await Promise.all(this.providers.map(async provider => ({ ...provider, credentialConfigured: (await this.credentials.describe(providerCredential(provider))).configured }))) }; }
   listProviders() { return this.providers.map(({ id, name }) => ({ id, name })); }
   async listModels(provider) { return this.get(provider).models.map(model => ({ ...model, inputModalities: model.vision ? ['text', 'image'] : ['text'] })); }
   async resolveModelInfo(provider, model) {
@@ -58,23 +62,77 @@ export class ModelProviders {
   }
   defaultSelection() { const first = this.providers[0]; return first ? { provider: first.id, model: first.models[0].id } : null; }
   async catalog() { return { groups: await Promise.all(this.providers.map(async ({ id, name }) => ({ id, name, models: await this.listModels(id) }))), default: this.defaultSelection(), failures: [] }; }
-  write(providers) {
+  write(providers, pendingCredentialDeletes = this.pendingCredentialDeletes) {
     fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
-    atomicBytes(this.file, Buffer.from(JSON.stringify({ version: 1, providers }, null, 2) + '\n'));
+    const pending = [...pendingCredentialDeletes].filter(reference => /^MODEL_[a-f0-9]{64}$/.test(reference)).sort();
+    const record = { version: 1, providers };
+    if (pending.length) record.pendingCredentialDeletes = pending;
+    atomicBytes(this.file, Buffer.from(JSON.stringify(record, null, 2) + '\n'));
     this.providers = providers;
+    this.pendingCredentialDeletes = new Set(pending);
+  }
+  async retryPendingCredentialDeletes() {
+    if (!this.pendingCredentialDeletes.size) return;
+    const pending = new Set(this.pendingCredentialDeletes);
+    for (const reference of pending) {
+      let removed = false;
+      try { removed = await this.credentials.delete(reference) !== false; } catch {}
+      if (removed) pending.delete(reference);
+    }
+    if (pending.size !== this.pendingCredentialDeletes.size) {
+      try { this.write(this.providers, pending); } catch { /* Keep the durable tombstone and retry later. */ }
+    }
+  }
+  async listSnapshot() {
+    const credentialCleanupPendingCount = this.pendingCredentialDeletes.size;
+    const providers = await Promise.all(this.providers.map(async provider => {
+      const pending = this.pendingCredentialDeletes.has(providerCredential(provider));
+      return { ...provider, credentialConfigured: !pending && (await this.credentials.describe(providerCredential(provider))).configured };
+    }));
+    return {
+      providers,
+      credentialCleanupPending: credentialCleanupPendingCount > 0,
+      credentialCleanupPendingCount,
+      ...(credentialCleanupPendingCount ? { credentialCleanupWarning: '旧模型密钥密文待清理；列表/配置请求会按记录重试' } : {}),
+    };
+  }
+  list() {
+    const operation = this.queue.then(async () => {
+      await this.retryPendingCredentialDeletes();
+      return this.listSnapshot();
+    });
+    this.queue = operation.catch(() => {}); return operation;
   }
   save(input, apiKey) {
     const operation = this.queue.then(async () => {
       const provider = validateProvider(input);
       const previous = this.providers.find(value => value.id === provider.id);
-      if (apiKey !== undefined && apiKey !== '') await this.credentials.set(providerCredential(provider), apiKey);
-      // The credential key embeds the base URL: after an address change the old
-      // secret would stay behind as a decryptable orphan nobody ever deletes.
-      if (previous && previous.baseURL !== provider.baseURL) await this.credentials.delete(providerCredential(previous));
-      const providers = [...this.providers]; const index = providers.findIndex(value => value.id === provider.id);
+      const reference = providerCredential(provider);
+      if (this.pendingCredentialDeletes.has(reference)) {
+        const removed = await this.credentials.delete(reference);
+        if (removed === false) throw new ChannelError('PROVIDER_CREDENTIAL_CLEANUP_FAILED', '目标服务的旧 API Key 待清理；密钥已隔离，请稍后重试');
+        const remaining = new Set(this.pendingCredentialDeletes); remaining.delete(reference);
+        this.write(this.providers, remaining);
+      }
+      const writesCredential = apiKey !== undefined && apiKey !== '';
+      const snapshot = writesCredential ? await this.credentials.snapshot(reference) : null;
+      if (writesCredential) await this.credentials.set(reference, apiKey);
+      const providers = [...this.providers];
+      const index = providers.findIndex(value => value.id === provider.id);
       if (index < 0) providers.push(provider); else providers[index] = provider;
-      this.write(providers);
-      return this.list();
+      const pending = new Set(this.pendingCredentialDeletes);
+      if (previous && previous.baseURL !== provider.baseURL) pending.add(providerCredential(previous));
+      try {
+        this.write(providers, pending);
+      } catch (error) {
+        if (writesCredential) {
+          try { await this.credentials.restore(reference, snapshot); }
+          catch { throw new ChannelError('PROVIDER_SAVE_ROLLBACK_FAILED', '模型配置未保存，且原 API Key 状态恢复失败；请勿删除原配置，重启后检查密钥设置'); }
+        }
+        throw new ChannelError('PROVIDER_SAVE_FAILED', '模型配置未保存，原配置与 API Key 已保留；请重试');
+      }
+      await this.retryPendingCredentialDeletes();
+      return this.listSnapshot();
     });
     this.queue = operation.catch(() => {}); return operation;
   }
@@ -82,9 +140,18 @@ export class ModelProviders {
     const operation = this.queue.then(async () => {
       const provider = this.providers.find(value => value.id === id);
       if (!provider) throw new ChannelError('MODEL_UNAVAILABLE', '该模型服务已不存在，列表已刷新');
-      this.write(this.providers.filter(value => value.id !== provider.id));
-      await this.credentials.delete(providerCredential(provider));
-      return this.list();
+      const pending = new Set(this.pendingCredentialDeletes);
+      pending.add(providerCredential(provider));
+      this.write(this.providers.filter(value => value.id !== provider.id), pending);
+      await this.retryPendingCredentialDeletes();
+      return this.listSnapshot();
+    });
+    this.queue = operation.catch(() => {}); return operation;
+  }
+  retryCredentialCleanup() {
+    const operation = this.queue.then(async () => {
+      await this.retryPendingCredentialDeletes();
+      return this.listSnapshot();
     });
     this.queue = operation.catch(() => {}); return operation;
   }
@@ -94,7 +161,11 @@ export class ModelProviders {
     let apiKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';
     if (!apiKey && typeof input.id === 'string') {
       const saved = this.providers.find(value => value.id === input.id && value.baseURL === baseURL);
-      if (saved) apiKey = (await this.credentials.resolve(providerCredential(saved)))?.value || '';
+      if (saved) {
+        const reference = providerCredential(saved);
+        if (this.pendingCredentialDeletes.has(reference)) throw new ChannelError('PROVIDER_CREDENTIAL_CLEANUP_FAILED', '该 API Key 待清理，请先重试密钥清理');
+        apiKey = (await this.credentials.resolve(reference))?.value || '';
+      }
     }
     const headers = { accept: 'application/json' };
     if (apiKey) headers.authorization = 'Bearer ' + apiKey;
@@ -126,7 +197,9 @@ export class ModelProviders {
     const provider = this.get(selection.provider);
     const model = provider.models.find(value => value.id === selection.model);
     if (!model) throw new ChannelError('MODEL_UNAVAILABLE', '所选模型未配置');
-    const apiKey = (await this.credentials.resolve(providerCredential(provider)))?.value;
+    const reference = providerCredential(provider);
+    if (this.pendingCredentialDeletes.has(reference)) throw new ChannelError('MODEL_KEY_MISSING', '该服务的 API Key 正在清理，请重新保存密钥后再试');
+    const apiKey = (await this.credentials.resolve(reference))?.value;
     if (provider.requiresKey && !apiKey) throw new ChannelError('MODEL_KEY_MISSING', '请先在模型设置中保存此服务的 API Key');
     return { provider, model, apiKey };
   }

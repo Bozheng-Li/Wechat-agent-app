@@ -316,6 +316,16 @@ test('loader rejects cross-message ownership before downloads and propagates exp
   assert(!fs.existsSync(path.join(f.directory, f.resourceId + '.original.image')));
 });
 
+test('native message type 47 stays a sticker even when the emoji XML tag is absent', async t => {
+  const f = backendFixture(t), account = f.backend.session.value;
+  const message = f.backend.decodeMessage(fields(Buffer.concat([ld(2, peerId), ld(3, account.wxid), fv(4, 47), ld(5, 'alice:\n[动画表情]'),
+    ld(8, Buffer.concat([fv(1, png.length), ld(2, png)])), fv(12, BigInt(messageId))])));
+  assert.equal(message.message[0].type, 'face');
+  const dir = path.join(f.backend.options.cacheDir, 'media', String(account.uin));
+  const descriptor = JSON.parse(fs.readFileSync(path.join(dir, message.message[0].data.resourceId + '.json')));
+  assert.equal(descriptor.kind, 'emoji');
+});
+
 test('emoji resources use the emoji CDN and do not invoke the photo protocol', async t => {
   const f = mediaFixture(t, '<msg><emoji cdnurl="https://emoji.qpic.cn/fixture.png" /></msg>');
   assert.equal((await loadObservedMedia({ ...f, fetcher: async () => new Response(png), downloadOriginal: () => assert.fail('emoji must not download as a photo') })).quality, 'original');

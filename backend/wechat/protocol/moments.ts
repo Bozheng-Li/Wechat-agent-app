@@ -14,7 +14,7 @@ const MAX_RESPONSE = 4 * 1024 * 1024, CURSOR_MS = 10 * 60 * 1000;
 export type MomentsAction = keyof typeof routes;
 export interface MomentsQuery { action?: MomentsAction; userId?: string; postId?: string; cursor?: string; limit?: number }
 export interface PageRequest { action: MomentsAction; userId?: string; postId?: string; maxId?: string; firstPageMd5?: string; session?: Buffer }
-const fail = (message: string, details = {}): never => { throw new BridgeError('ERR_MOMENTS_PROTOCOL', message, details); };
+function fail(message: string, details = {}): never { throw new BridgeError('ERR_MOMENTS_PROTOCOL', message, details); }
 const uint64 = (value: unknown): value is string => typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value) && BigInt(value) <= 0xffffffffffffffffn;
 const wxid = (value: unknown): value is string => typeof value === 'string' && /^[\w.:-]{1,256}$/.test(value);
 const one = (list: Field[], tag: number, wire: number, required = false) => {
@@ -66,7 +66,7 @@ function bufferField(list: Field[], tag: number): Buffer | undefined {
   return payload;
 }
 const xmlParser = new XMLParser({ ignoreAttributes: false, parseTagValue: false, trimValues: false, processEntities: true });
-const asText = (value: unknown, max = 10000) => typeof value === 'string' ? value.slice(0, max) :
+const asText = (value: unknown, max = 10000): string => typeof value === 'string' ? value.slice(0, max) :
   value && typeof value === 'object' && '#text' in value ? asText((value as Record<string, unknown>)['#text'], max) : '';
 const array = (value: unknown): any[] => value === undefined ? [] : Array.isArray(value) ? value : [value];
 /** PC SNS preserves legacy text forms that the WeChat client renders normally.

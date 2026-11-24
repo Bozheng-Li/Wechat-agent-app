@@ -43,6 +43,7 @@ DEFAULT_S08 = bytes.fromhex("f9e4a2cf206681961c1a35aa4b24cf53")
 DEFAULT_KEY = b"qmjzZcR^=mN2a(ed"
 VER = 0xF2542033
 FRAME_MAGIC = 0x00100001
+MAX_FRAME = 16 * 1024 * 1024
 
 CMD_SEND_TEXT = 522
 CMD_NEW_SYNC = 138
@@ -89,19 +90,20 @@ def vi(v):
 
 
 def rvi(b, i):
+    if i < 0:
+        raise ProtocolError("invalid varint offset")
     v = 0
-    shift = 0
-    while True:
+    for count in range(10):
         if i >= len(b):
             raise ProtocolError("truncated varint")
         x = b[i]
         i += 1
-        v |= (x & 0x7F) << shift
+        if count == 9 and x > 1:
+            raise ProtocolError("varint exceeds uint64")
+        v |= (x & 0x7F) << (count * 7)
         if not x & 0x80:
             return v, i
-        shift += 7
-        if shift > 70:
-            raise ProtocolError("varint too long")
+    raise ProtocolError("varint too long")
 
 
 def ld(field, data):
@@ -119,6 +121,8 @@ def parse_pb(b):
     while i < len(b):
         key, i = rvi(b, i)
         fn, wt = key >> 3, key & 7
+        if fn < 1 or fn > 0x1FFFFFFF:
+            raise ProtocolError("invalid protobuf field")
         if wt == 0:
             v, i = rvi(b, i)
             out.append((fn, wt, v))
@@ -128,12 +132,12 @@ def parse_pb(b):
                 raise ProtocolError("truncated field %d" % fn)
             out.append((fn, wt, b[i:i + n]))
             i += n
-        elif wt == 5:
-            out.append((fn, wt, struct.unpack("<I", b[i:i + 4])[0]))
-            i += 4
-        elif wt == 1:
-            out.append((fn, wt, struct.unpack("<Q", b[i:i + 8])[0]))
-            i += 8
+        elif wt == 5 or wt == 1:
+            size = 4 if wt == 5 else 8
+            if i + size > len(b):
+                raise ProtocolError("truncated fixed field %d" % fn)
+            out.append((fn, wt, struct.unpack("<I" if wt == 5 else "<Q", b[i:i + size])[0]))
+            i += size
         else:
             raise ProtocolError("unsupported wire type %d" % wt)
     return out
@@ -165,12 +169,32 @@ def encode_body(pt, uin, key=DEFAULT_KEY):
     return comp, ct
 
 
-def decode_body(ct, compressed, key=DEFAULT_KEY):
+def decode_body(ct, compressed, key=DEFAULT_KEY, max_output=MAX_FRAME, compressed_length=None):
     if len(key) != 16:
         raise ValueError("body key must be 16 bytes")
-    raw = aes.cbc_decrypt(key, key, ct)
+    if len(ct) > MAX_FRAME or not 0 <= max_output <= MAX_FRAME:
+        raise ProtocolError("body exceeds frame limit")
+    try:
+        raw = aes.cbc_decrypt(key, key, ct)
+    except ValueError as exc:
+        raise ProtocolError("invalid encrypted body") from exc
+    if compressed_length is not None and len(raw) != compressed_length:
+        raise ProtocolError("compressed plaintext length mismatch")
     if compressed:
-        raw = zlib.decompress(raw)
+        try:
+            inflater = zlib.decompressobj()
+            plaintext = inflater.decompress(raw, max_output + 1)
+        except zlib.error as exc:
+            raise ProtocolError("invalid compressed body") from exc
+        if len(plaintext) > max_output or inflater.unconsumed_tail:
+            raise ProtocolError("decompressed body exceeds frame limit")
+        if not inflater.eof:
+            raise ProtocolError("truncated compressed body")
+        if inflater.unused_data:
+            raise ProtocolError("trailing compressed body data")
+        return plaintext
+    if len(raw) > max_output:
+        raise ProtocolError("plaintext exceeds frame limit")
     return raw
 
 
@@ -202,52 +226,57 @@ def build_frame(cmd, pt, uin, token, seq, b=0, c=0, ver=VER,
 
 
 def parse_frame(frame, key=DEFAULT_KEY, s08=DEFAULT_S08):
-    if len(frame) < 20:
-        raise ProtocolError("short frame")
+    if len(frame) < 43 or len(frame) > MAX_FRAME:
+        raise ProtocolError("invalid frame length")
     if len(key) != 16:
         raise ValueError("body key must be 16 bytes")
     if not isinstance(s08, (bytes, bytearray)) or not s08:
         raise ValueError("s08 must be non-empty bytes")
     s08 = bytes(s08)
     total, magic, cmd, seq = struct.unpack(">IIII", frame[:16])
-    if magic != FRAME_MAGIC:
-        raise ProtocolError("bad frame magic %#x" % magic)
+    if total != len(frame) or magic != FRAME_MAGIC:
+        raise ProtocolError("invalid frame length or magic")
     b = frame[16:]
     pref = b[0]
     hlen = b[1] >> 2
     b1 = b[1] & 3
+    if pref not in (0xBF, 0xBE) or hlen < 26 or hlen > len(b):
+        raise ProtocolError("invalid body header")
+    header = b[:hlen]
     i = 3
-    ver = struct.unpack(">I", b[i:i + 4])[0]; i += 4
-    uin = struct.unpack(">I", b[i:i + 4])[0]; i += 4
-    token = b[i:i + 15]; i += 15
-    rcmd, i = rvi(b, i)
-    raw_len, i = rvi(b, i)
-    comp_len, i = rvi(b, i)
-    v25, i = rvi(b, i)
-    v27, i = rvi(b, i)
+    ver = struct.unpack(">I", header[i:i + 4])[0]; i += 4
+    uin = struct.unpack(">I", header[i:i + 4])[0]; i += 4
+    token = header[i:i + 15]; i += 15
+    rcmd, i = rvi(header, i)
+    raw_len, i = rvi(header, i)
+    comp_len, i = rvi(header, i)
+    v25, i = rvi(header, i)
+    v27, i = rvi(header, i)
     a = None
     if pref == 0xBF:
-        a, i = rvi(b, i)
-    b2e = b[i]; i += 1
-    bb, i = rvi(b, i)
-    b33, b34 = b[i], b[i + 1]; i += 2
-    v35, i = rvi(b, i)
-    c = struct.unpack(">H", b[i:i + 2])[0]; i += 2
+        a, i = rvi(header, i)
+    if i >= hlen:
+        raise ProtocolError("truncated body header")
+    b2e = header[i]; i += 1
+    bb, i = rvi(header, i)
+    if i + 2 > hlen:
+        raise ProtocolError("truncated body header")
+    b33, b34 = header[i], header[i + 1]; i += 2
+    v35, i = rvi(header, i)
+    if i + 2 != hlen or raw_len > MAX_FRAME or comp_len > MAX_FRAME:
+        raise ProtocolError("invalid body header lengths")
+    c = struct.unpack(">H", header[i:i + 2])[0]; i += 2
     info = dict(total=total, cmd=cmd, seq=seq, rcmd=rcmd, ver=ver, uin=uin,
                 token=token.hex(), pref=pref, hlen=hlen, compressed=(b1 == 1),
                 raw_len=raw_len, comp_len=comp_len, a=a, b=bb, c=c,
                 b2e=b2e, b33=b33, b34=b34, v35=v35)
-    info["header"] = b[:hlen].hex()
-    ct = b[i:]
+    info["header"] = header.hex()
+    ct = b[hlen:]
     info["ct_len"] = len(ct)
-    # comp_len is the compressed plaintext length; the ciphertext also carries
-    # the final PKCS#7 block, so it is the next 16-byte multiple.
-    if info["ct_len"] % 16 or info["ct_len"] < comp_len or info["ct_len"] - comp_len > 15:
+    # PKCS#7 always adds padding, including a full block for aligned plaintext.
+    if len(ct) != (comp_len // 16 + 1) * 16:
         raise ProtocolError("ciphertext length mismatch")
-    if b1 == 1:
-        pt = decode_body(ct, True, key)
-    else:
-        pt = decode_body(ct, False, key)
+    pt = decode_body(ct, b1 == 1, key, max_output=raw_len, compressed_length=comp_len)
     info["pt_len"] = len(pt)
     if info["pt_len"] != raw_len:
         raise ProtocolError("plaintext length mismatch")
@@ -350,7 +379,7 @@ class Longlink(object):
     def recv_frame(self):
         head = self._recv_exact(4)
         total = struct.unpack(">I", head)[0]
-        if total < 20 or total > 64 * 1024 * 1024:
+        if total < 20 or total > MAX_FRAME:
             raise ProtocolError("bad frame length %d" % total)
         return head + self._recv_exact(total - 4)
 

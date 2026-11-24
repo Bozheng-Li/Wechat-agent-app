@@ -117,8 +117,27 @@ export class ExecutionTraces {
       const entry = this.days.get(candidate);
       if (entry?.rows?.some(row => this.liveEvents.has(row.id))) continue;
       this.days.delete(candidate);
+      // Cached contexts retain the whole day and must leave with its LRU entry.
+      // Pending/live rows were excluded above, so no unsaved events are dropped.
+      for (const row of entry?.rows || []) {
+        if (this.contexts.get(row.id)?.day === entry) this.contexts.delete(row.id);
+        this.durableSeq.delete(row.id);
+      }
     }
     return day;
+  }
+  /** Reattach a held context after its completed day was evicted and reloaded. */
+  bind(context) {
+    let current = this.contexts.get(context.row.id);
+    if (!current) {
+      const day = this.day(context.row.accountId, dateOf(context.row.id));
+      const row = day.rows.find(row => row.id === context.row.id);
+      if (!row) throw error('TRACE_NOT_FOUND', '这次执行轨迹已不在当前记录中');
+      current = { store: this, row, day, parentId: null };
+      this.contexts.set(row.id, current);
+    }
+    context.row = current.row; context.day = current.day;
+    return context;
   }
   /** Drop a known row from every in-memory index so deleted days cannot be resurrected. */
   forget(row) {
@@ -205,6 +224,7 @@ export class ExecutionTraces {
   }
   persist(context, event) {
     if (this.erased.has(context.row.id)) return;
+    this.bind(context);
     const { row, day } = context; row.updatedAt = this.now(); row.eventCount++; this.mark(day);
     const entry = { seq: row.eventCount, at: this.now(), ...event };
     if (!this.pendingEvents.has(row.id)) this.pendingEvents.set(row.id, { context, events: [] });
@@ -215,6 +235,7 @@ export class ExecutionTraces {
   }
   payload(context, value) {
     if (value === undefined || this.erased.has(context.row.id)) return undefined;
+    this.bind(context);
     const prepared = tracePayload(value), bytes = Buffer.from(json(prepared));
     const id = hash(bytes), key = context.row.id + ':' + id;
     if (prepared.limited) context.row.limited = true;
@@ -258,6 +279,7 @@ export class ExecutionTraces {
   startStep(context, spec) {
     if (!context || !this.enabled || this.closed || this.erased.has(context.row.id)) return null;
     return this.safe(() => {
+      this.bind(context);
       const id = randomUUID().replaceAll('-', ''), startedAt = this.now();
       context.row.stepCount++;
       if (spec.kind === 'model') context.row.modelCalls++;
@@ -280,6 +302,7 @@ export class ExecutionTraces {
   update(context, { state, output, note, reason } = {}) {
     if (!context || this.closed || this.erased.has(context.row.id)) return;
     this.safe(() => {
+      this.bind(context);
       const row = context.row, explicit = skipReason(reason);
       if (state && Object.hasOwn(TRACE_STATES, state)) {
         if (row.state !== state) this.event(context, TRACE_STATES[state], note ? { reason: note } : undefined, 'lifecycle');

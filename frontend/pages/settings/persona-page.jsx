@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { splitLines } from '../../shared/conversations.mjs';
 import { Button } from '../../components/button.jsx';
 import { PageHead, Notice, Back } from '../../components/page-ui.jsx';
@@ -14,32 +14,60 @@ const WARMTH_LABELS = [
 
 /** 从聊天记录提炼说话方式，并另存为一个人设。 */
 function DistillPanel({ rpc, accountId, blocked, onSaved, onCancel }) {
-  const [people, setPeople] = useState(null);
+  const [candidateState, setCandidateState] = useState({ accountId: null, people: null });
   const [senderId, setSenderId] = useState('');
   const [warmth, setWarmth] = useState('balanced');
   const [draft, setDraft] = useState(null);
   const [title, setTitle] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const api = useRef(rpc), lifetime = useRef(null), generation = useRef(0), currentAccount = useRef(accountId);
+  api.current = rpc;
+  currentAccount.current = accountId;
+  const people = candidateState.accountId === accountId ? candidateState.people : null;
 
   useEffect(() => {
-    if (!rpc || !accountId) return;
-    let live = true;
-    rpc('persona.candidates', { accountId })
-      .then(value => { if (live) setPeople(value); })
-      .catch(failure => { if (live) { setError(failure.message || '读取会话失败'); setPeople([]); } });
-    return () => { live = false; };
-  }, [rpc, accountId]);
+    if (!accountId) { generation.current++; return undefined; }
+    const epoch = ++generation.current, controller = new AbortController();
+    lifetime.current = controller;
+    setCandidateState({ accountId, people: null });
+    setSenderId('');
+    setDraft(null);
+    setTitle('');
+    setBusy('');
+    setError('');
+    api.current('persona.candidates', { accountId }, controller.signal)
+      .then(value => {
+        if (!controller.signal.aborted && currentAccount.current === accountId && generation.current === epoch)
+          setCandidateState({ accountId, people: value });
+      })
+      .catch(failure => {
+        if (!controller.signal.aborted && currentAccount.current === accountId && generation.current === epoch) {
+          setError(failure.message || '读取会话失败');
+          setCandidateState({ accountId, people: [] });
+        }
+      });
+    return () => {
+      controller.abort();
+      if (lifetime.current === controller) lifetime.current = null;
+    };
+  }, [accountId]);
 
   const build = async () => {
-    if (!senderId || blocked || busy) return;
+    const controller = lifetime.current, startedAccount = accountId, epoch = generation.current;
+    if (!senderId || !people || candidateState.accountId !== accountId || blocked || busy || !controller || controller.signal.aborted) return;
     setBusy('build'); setError('');
     try {
-      const value = await rpc('persona.distill', { accountId, senderId, warmth });
+      const value = await api.current('persona.distill', { accountId: startedAccount, senderId, warmth }, controller.signal);
+      if (controller.signal.aborted || lifetime.current !== controller || currentAccount.current !== startedAccount || generation.current !== epoch) return;
       setDraft(value);
       setTitle(value.suggestedName);
-    } catch (failure) { setError(failure.message || '提炼失败'); }
-    finally { setBusy(''); }
+    } catch (failure) {
+      if (!controller.signal.aborted && lifetime.current === controller && currentAccount.current === startedAccount && generation.current === epoch)
+        setError(failure.message || '提炼失败');
+    } finally {
+      if (lifetime.current === controller && currentAccount.current === startedAccount && generation.current === epoch) setBusy('');
+    }
   };
 
   const save = async () => {
@@ -138,6 +166,103 @@ function PersonaLibrary({ personas, blocked, onSelect, onDelete, onAdd }) {
   </section>;
 }
 
+function PersonaHistory({ personaId, draft, blocked, rpc, onRestoreDraft }) {
+  const [open, setOpen] = useState(false);
+  const [history, setHistory] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [error, setError] = useState('');
+  // Listing and preview are independent requests; selecting the default version must not invalidate listing.
+  const api = useRef(rpc), historyGeneration = useRef(0), previewGeneration = useRef(0);
+  api.current = rpc;
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const controller = new AbortController(), epoch = ++historyGeneration.current;
+    previewGeneration.current++;
+    setHistory(null); setSelected(null); setPreview(null); setError(''); setHistoryBusy(true);
+    api.current('persona.history', {}, controller.signal).then(value => {
+      if (!controller.signal.aborted && historyGeneration.current === epoch) {
+        setHistory(value);
+        const current = value.versions.find(version => version.current) || value.versions[0];
+        setSelected(current?.id || null);
+      }
+    }).catch(failure => {
+      if (!controller.signal.aborted && historyGeneration.current === epoch) setError(failure.message || '读取人设历史失败');
+    }).finally(() => {
+      if (!controller.signal.aborted && historyGeneration.current === epoch) setHistoryBusy(false);
+    });
+    return () => controller.abort();
+  }, [open, personaId]);
+
+  useEffect(() => {
+    if (!open || !selected) return undefined;
+    const controller = new AbortController(), epoch = ++previewGeneration.current;
+    setPreview(null); setError(''); setPreviewBusy(true);
+    api.current('persona.history.get', { version: selected }, controller.signal).then(value => {
+      if (!controller.signal.aborted && previewGeneration.current === epoch) setPreview(value);
+    }).catch(failure => {
+      if (!controller.signal.aborted && previewGeneration.current === epoch) setError(failure.message || '读取人设版本失败');
+    }).finally(() => {
+      if (!controller.signal.aborted && previewGeneration.current === epoch) setPreviewBusy(false);
+    });
+    return () => controller.abort();
+  }, [open, selected]);
+
+  const diff = preview ? (() => {
+    const oldLines = preview.prompt.split(/\r?\n/u), newLines = draft.prompt.split(/\r?\n/u);
+    let prefix = 0;
+    while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) prefix++;
+    let suffix = 0;
+    while (suffix < oldLines.length - prefix && suffix < newLines.length - prefix &&
+      oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]) suffix++;
+    return { removed: oldLines.slice(prefix, oldLines.length - suffix), added: newLines.slice(prefix, newLines.length - suffix) };
+  })() : null;
+
+  const loading = historyBusy || previewBusy;
+  return <section className="wa-section-space" data-testid="persona-history">
+    <details onToggle={event => {
+      const next = event.currentTarget.open;
+      setOpen(next);
+      if (!next) {
+        historyGeneration.current++; previewGeneration.current++;
+        setHistoryBusy(false); setPreviewBusy(false);
+      }
+    }}>
+      <summary>版本历史</summary>
+      <p className="wa-help">保存前的人设正文保留在本机。预览和恢复不会自动保存；恢复后仍需点击“保存当前人设”才会生效。</p>
+      {loading && <p className="wa-help" role="status">正在读取…</p>}
+      {!loading && history && !history.versions.length && <p className="wa-help">没有找到已保存的正文版本。</p>}
+      {history?.truncated && <p className="wa-help">历史版本较多，仅显示最近 100 个可读版本。</p>}
+      {history?.versions.length > 0 && <div className="wa-form-grid" data-testid="persona-history-browser">
+        <Field label="已保存版本" id="wa-persona-history-version">
+          <select className="wa-input" id="wa-persona-history-version" value={selected || ''} disabled={blocked || loading}
+            onChange={event => setSelected(event.target.value)}>
+            {history.versions.map(version => <option key={version.id} value={version.id}>
+              {new Date(version.savedAt).toLocaleString()} · {version.chars} 字{version.current ? ' · 当前保存版' : ''}
+            </option>)}
+          </select>
+        </Field>
+        {preview && <div>
+          <p className="wa-help">相对当前编辑草稿：减少 {diff.removed.length} 行，新增 {diff.added.length} 行。</p>
+          <div className="wa-row">
+            <Button quiet disabled={blocked || loading || preview.prompt === draft.prompt}
+              onClick={() => onRestoreDraft({ ...draft, prompt: preview.prompt })}>载入为编辑草稿</Button>
+          </div>
+          {(diff.removed.length > 0 || diff.added.length > 0) && <pre className="wa-path-value wa-persona-history-diff" data-testid="persona-history-diff">
+            {[...diff.removed.slice(0, 30).map(line => '- ' + line), ...diff.added.slice(0, 30).map(line => '+ ' + line)].join('\n')}
+            {diff.removed.length + diff.added.length > 60 ? '\n…差异较长，仅显示前 30 行各项。' : ''}
+          </pre>}
+          <details><summary>查看所选完整正文</summary><pre className="wa-path-value wa-persona-history-preview">{preview.prompt}</pre></details>
+        </div>}
+      </div>}
+      {error && <p className="wa-alert is-error" role="alert">{error}</p>}
+    </details>
+  </section>;
+}
+
 const TABS = [['edit', '当前人设'], ['library', '人设库'], ['chat', '试聊']];
 
 export function PersonaSettings({ draft, personas, blocked, busy, dirty, notice, onChange, onSave, onReset,
@@ -183,6 +308,8 @@ export function PersonaSettings({ draft, personas, blocked, busy, dirty, notice,
             value={draft.prompt} disabled={blocked} onChange={event => onChange({ ...draft, prompt: event.target.value })}
             placeholder="例如：说话短一点，对具体细节有兴趣，偶尔轻轻吐槽。" />
         </Field>
+        <PersonaHistory personaId={personas?.activeId} draft={draft} blocked={blocked} rpc={rpc}
+          onRestoreDraft={onChange} />
         {invalid && <div className="wa-alert is-error" role="alert">请填写名字；唤醒别名最多 12 个，每个不超过 80 字；人设正文不超过 16000 字。</div>}
         <FormActions dirty={dirty} busy={busy === 'persona.save'} disabled={blocked} invalid={invalid} onReset={onReset}
           label="保存当前人设" hint="只影响当前选用的人设；其他人的设定不变。" />

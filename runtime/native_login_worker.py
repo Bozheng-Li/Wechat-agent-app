@@ -65,8 +65,7 @@ def captured_sync(frame, endpoint, body_key, s08, network=None):
     if info["rcmd"] != wire.CMD_NEW_SYNC:
         raise wire.ProtocolError("Native NewSync command mismatch")
     if (not info.get("a_ok") or info["raw_len"] != info["pt_len"]
-            or info["ct_len"] < info["comp_len"]
-            or info["ct_len"] - info["comp_len"] > 15
+            or info["ct_len"] != (info["comp_len"] // 16 + 1) * 16
             or len(info["token"]) != 30 or info["uin"] == 0):
         raise ValueError("Invalid native longlink session")
     cursor = wire.pb_get(wire.parse_pb(plain), 3)

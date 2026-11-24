@@ -16,7 +16,6 @@ export function usePanel(connection) {
   const [automationTarget, setAutomationTarget] = useState({});
   const [error, setError] = useState(''),
     [connectionError, setConnectionError] = useState(''),
-    [failedEndpoint, setFailedEndpoint] = useState(''),
     [busy, setBusy] = useState(''),
     [busyArea, setBusyArea] = useState(''),
     [notice, setNotice] = useState(null);
@@ -152,7 +151,6 @@ export function usePanel(connection) {
         : 30000;
       const value = await call(connection, endpoint, payload, AbortSignal.timeout(timeout));
       if (!mounted.current || epoch !== statusEpoch.current) return null;
-      setFailedEndpoint('');
       if (endpoint === 'contacts') {
         if (accountId === statusRef.current?.account?.id) setContacts(value);
       } else {
@@ -167,7 +165,6 @@ export function usePanel(connection) {
     } catch (failure) {
       if (mounted.current && epoch === statusEpoch.current) {
         setError(failure.message || '操作未完成，请核对当前状态。');
-        setFailedEndpoint(endpoint);
       }
       return null;
     } finally {
@@ -360,9 +357,9 @@ export function usePanel(connection) {
   // A processing fault is a background condition, not a failed user action: it gets
   // its own quiet line instead of being merged into the error alert above.
   const processingFault = status?.processing?.fault?.message || '';
-  // "重新读取" replays the endpoint that failed last; reading the status is the safe
-  // fallback while no action has failed yet.
-  const retryWarning = () => action(failedEndpoint || 'status');
+  // A failed action may have crossed its side-effect boundary. Re-read state to
+  // reconcile it; never replay the operation from a generic warning button.
+  const retryWarning = () => action('status');
 
   return {
     motion,

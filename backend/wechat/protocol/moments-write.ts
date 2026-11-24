@@ -9,7 +9,7 @@ import { publicationTextHash } from '../../../shared/moments-publication.mjs';
 export const SNS_IMAGE_BYTES = 10 * 1024 * 1024, SNS_CHUNK_BYTES = 50_000;
 const wrap = (data: Buffer) => Buffer.concat([fv(1, data.length), ld(2, data)]);
 const xml = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[char]!);
-const fail = (message: string): never => { throw new BridgeError('ERR_MOMENTS_WRITE_PROTOCOL', message, { delivery: 'unknown' }); };
+function fail(message: string): never { throw new BridgeError('ERR_MOMENTS_WRITE_PROTOCOL', message, { delivery: 'unknown' }); }
 const uint64 = (value: unknown): value is string => typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value) && BigInt(value) <= 0xffffffffffffffffn;
 export interface SnsWrite { action: 'like' | 'comment' | 'publish' | 'delete'; postId?: string; text?: string; images?: { data: string; width: number; height: number }[]; replyToCommentId?: string; blockedUserIds?: string[]; blockedLabelIds?: string[] }
 export function validateSnsWrite(raw: unknown): SnsWrite {

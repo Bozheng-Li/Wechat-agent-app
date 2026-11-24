@@ -100,9 +100,23 @@ export function relevantMemoryReference(source, query, { maxChars = 6000, names 
     seenSources.add(signature);
     const termsByLength = [...row.hits].sort((a, b) => b.length - a.length), seen = new Set();
     for (const term of termsByLength) {
-      const passage = matchedExcerpt(row.line, term);
-      const excerpt = passage.truncated && row.origin
-        ? JSON.stringify({ time: row.origin.time, speaker: row.origin.speaker, senderId: row.origin.senderId, direction: row.origin.direction, excerpt: passage.text })
+      const passage = matchedExcerpt(row.content, term);
+      const excerpt = row.origin
+        ? passage.truncated
+          ? (() => {
+              const originText = typeof row.origin.text === 'string' && normalized(row.origin.text).includes(term)
+                ? matchedExcerpt(row.origin.text, term).text : undefined;
+              const images = Array.isArray(row.origin.images) ? row.origin.images.map(image => {
+                const description = typeof image?.description === 'string' ? image.description : '';
+                return { type: image?.type, ...(image?.quality ? { quality: image.quality } : {}),
+                  ...(image?.sourceNote ? { sourceNote: image.sourceNote } : {}),
+                  ...(description && normalized(description).includes(term) ? { description: matchedExcerpt(description, term).text } : {}) };
+              }) : undefined;
+              return JSON.stringify({ sourceType: row.origin.sourceType, status: row.origin.status, time: row.origin.time,
+                speaker: row.origin.speaker, senderId: row.origin.senderId, direction: row.origin.direction,
+                ...(originText !== undefined ? { text: originText } : {}), ...(images?.length ? { images } : {}) });
+            })()
+          : row.line
         : passage.text;
       if (seen.has(excerpt)) continue;
       seen.add(excerpt);
@@ -141,7 +155,7 @@ function attributedExcerpt(line, term) {
 function prepareMemoryRead(section, source, query, terms) {
   // Include the projection version: a cursor issued before this projection
   // changed must restart, rather than silently skipping different text.
-  const revision = createHash('sha256').update('wechat-memory-read-v2\n' + section + '\n' + source + '\n' + query).digest('hex');
+  const revision = createHash('sha256').update('wechat-memory-read-v3\n' + section + '\n' + source + '\n' + query).digest('hex');
   const lines = source.split('\n');
   const notices = section === 'long-term' && lines.includes(CONFLICT_NOTICE) ? [CONFLICT_NOTICE] : [];
   const matched = lines

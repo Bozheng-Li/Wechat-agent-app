@@ -255,6 +255,8 @@ export function createPluginService({
       if (relocating) throw new ChannelError('WORKSPACE_MOVING', '正在切换全局工作目录，请等待完成后重试');
       if (endpoint === 'changelog') return { markdown: fs.readFileSync(resourcePath('CHANGELOG.md'), 'utf8') };
       if (startupError) throw new ChannelError(startupError.code, startupError.message);
+      if (endpoint === 'persona.history') return store.personaHistory();
+      if (endpoint === 'persona.history.get') return store.personaHistoryVersion(payload.version);
       if (endpoint === 'persona.candidates') {
         const account = currentAccount(payload);
         return distillCandidates({ store, memory: channel.memory, accountId: account.id });

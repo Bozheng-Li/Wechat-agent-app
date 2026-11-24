@@ -1,11 +1,10 @@
-import { ChannelError } from '../../shared/contracts.mjs';
+import { ChannelError, publicError, publishScopeOf } from '../../shared/contracts.mjs';
 import { identity } from '../../backend/storage/keys.mjs';
 import { assertRemoteAuthorized, remoteAuthorized } from '../remote/authorization/policy.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { atomicBytes } from '../../backend/storage/atomic-text.mjs';
-import { publicError, publishScopeOf } from '../../shared/contracts.mjs';
 import { workPath } from '../paths.mjs';
 import { validateAudienceSelection, audienceUserId } from '../../shared/moments-audience.mjs';
 import { MomentsLikeRequests } from './like-requests.mjs';
@@ -14,7 +13,7 @@ import { readMomentsImageContext } from './image-context.mjs';
 import { matchingMomentPublication, assertPublicationAuthorization } from '../../shared/moments-publication.mjs';
 import { ownerPublicationRecord, recoverOwnerPublication } from './publication-recovery.mjs';
 import { readMomentsWithMemory, assertMomentTargetAuthorized } from './read.mjs';
-import { authorizationEpoch, assertAuthorizationEpoch, assertPersonAuthorized, authorizedPeople } from '../../shared/authorization.mjs';
+import { authorizationEpoch, assertAuthorizationEpoch, authorizedPeople } from '../../shared/authorization.mjs';
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 export async function resolveMomentsQuery(transport, raw, scope, signal, check) {

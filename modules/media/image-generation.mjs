@@ -1,4 +1,3 @@
-import { lookup } from 'node:dns/promises';
 import { createHash } from 'node:crypto';
 import { ChannelError } from '../../shared/contracts.mjs';
 import { imageGenerationSettings, imageGenerationEndpoint } from '../../shared/image-generation.mjs';
@@ -7,16 +6,17 @@ import { inspectAssetImage } from './image-format.mjs';
 import { decodeGeneratedImage } from './image-response.mjs';
 
 export const IMAGE_GENERATION_CREDENTIAL = 'WECHAT_AGENT_IMAGE_GENERATION_API_KEY';
+const LEGACY_ENDPOINT_BINDING = IMAGE_GENERATION_CREDENTIAL + '_LEGACY_ENDPOINT_V1';
+const NO_LEGACY_ENDPOINT = 'unbound';
+const endpointDigest = endpoint => createHash('sha256').update(imageGenerationEndpoint(endpoint)).digest('hex');
+const legacyProvider = settings => settings.providers.find(provider => provider.id === 'default');
 export function imageGenerationCredential(provider) {
-  if (provider.id === 'default') return IMAGE_GENERATION_CREDENTIAL;
-  const endpoint = createHash('sha256').update(imageGenerationEndpoint(provider.endpoint)).digest('hex').slice(0, 16).toUpperCase();
-  return `${IMAGE_GENERATION_CREDENTIAL}_${provider.id.toUpperCase().replaceAll('-', '_')}_${endpoint}`;
+  return `${IMAGE_GENERATION_CREDENTIAL}_${provider.id.toUpperCase().replaceAll('-', '_')}_${endpointDigest(provider.endpoint).slice(0, 16).toUpperCase()}`;
 }
-const privateAddress = value => /^(?:127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|::1$|::$|f[cd][\da-f]{2}:|fe[89ab][\da-f]:|::ffff:)/i.test(value);
-// Bound the bytes this module buffers: an image may legitimately be larger than
-// the 10 MiB inline limit (it is then sent as a file), but never unbounded.
-const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
-async function readResponse(response, signal, maxBytes = MAX_RESPONSE_BYTES) {
+// A JSON response needs space for base64 expansion, MIME line breaks and metadata.
+const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
+const MAX_JSON_BYTES = Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 2 * 1024 * 1024;
+async function readResponse(response, signal, maxBytes) {
   const reader = response.body?.getReader();
   if (!reader) throw new ChannelError('IMAGE_GENERATION_RESPONSE', '生图服务返回了空响应');
   const chunks = [];
@@ -29,14 +29,20 @@ async function readResponse(response, signal, maxBytes = MAX_RESPONSE_BYTES) {
       chunks.push(value);
     }
     return Buffer.concat(chunks);
-  } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+  } finally {
+    // Stop consuming immediately, but don't let a non-cooperative upstream
+    // cancel hook hold the request open after its size limit or abort fired.
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
 }
 
 /** Each selected interface uses its own credential; one API call, without automatic fallback. */
 export class ImageGenerationService {
-  constructor(ctx, store, { fetchImpl = globalThis.fetch, lookupImpl = lookup } = {}) {
-    this.ctx = ctx; this.store = store; this.fetchImpl = fetchImpl; this.lookupImpl = lookupImpl;
+  constructor(ctx, store, { fetchImpl = globalThis.fetch } = {}) {
+    this.ctx = ctx; this.store = store; this.fetchImpl = fetchImpl;
     this.credentialStates = new Map(); this.credentialRevisions = new Map();
+    this.legacyEndpoint = legacyProvider(this.settings())?.endpoint;
   }
   settings() { return imageGenerationSettings(this.store.config.section('imageGeneration') ?? {}); }
   status() {
@@ -56,11 +62,43 @@ export class ImageGenerationService {
     if (!selected) throw new ChannelError('IMAGE_GENERATION_PROVIDER', '所选生图接口未配置，请从设置 → 生图 API 的接口列表中选择');
     return selected;
   }
+  bindLegacyCredential() {
+    const credentials = this.ctx?.credentials;
+    if (!credentials?.resolve) return Promise.resolve(null);
+    if (this.legacyBindingPending) return this.legacyBindingPending;
+    // The old global reference has no address. Bind it to the address loaded
+    // with this data root before letting it authorize a request or saving a change.
+    const pending = (async () => {
+      const stored = await credentials.resolve(LEGACY_ENDPOINT_BINDING);
+      if (stored != null) return typeof stored.value === 'string' && /^[a-f0-9]{64}$/.test(stored.value) ? stored.value : null;
+      const configured = credentials.describe ? (await credentials.describe(IMAGE_GENERATION_CREDENTIAL))?.configured
+        : !!(await credentials.resolve(IMAGE_GENERATION_CREDENTIAL))?.value;
+      if (!configured) return null;
+      // A leftover key with no original provider must not attach to a provider
+      // added now and loaded on the next startup.
+      const bound = this.legacyEndpoint ? endpointDigest(this.legacyEndpoint) : null;
+      this.store.config.assertCurrent();
+      await credentials.set(LEGACY_ENDPOINT_BINDING, bound ?? NO_LEGACY_ENDPOINT);
+      return bound;
+    })().finally(() => { this.legacyBindingPending = undefined; });
+    this.legacyBindingPending = pending;
+    return pending;
+  }
+  async legacyCredential(provider) {
+    return provider.id === 'default' && provider.endpoint && await this.bindLegacyCredential() === endpointDigest(provider.endpoint)
+      ? IMAGE_GENERATION_CREDENTIAL : undefined;
+  }
   async refreshCredential() {
     await Promise.all(this.settings().providers.map(async provider => {
-      const reference = imageGenerationCredential(provider);
-      try { this.credentialStates.set(reference, !!(await this.ctx?.credentials?.describe?.(reference))?.configured); }
-      catch { this.credentialStates.set(reference, false); }
+      const reference = imageGenerationCredential(provider), revision = this.credentialRevisions.get(reference);
+      const credentials = this.ctx?.credentials;
+      let configured = false;
+      try {
+        configured = !!(await credentials?.describe?.(reference))?.configured;
+        const legacy = await this.legacyCredential(provider);
+        if (!configured && legacy) configured = !!(await credentials.describe?.(legacy))?.configured;
+      } catch { /* A failed binding or lookup cannot authorize the legacy key. */ }
+      if (this.credentialRevisions.get(reference) === revision) this.credentialStates.set(reference, configured);
     }));
   }
   async configureCredential(apiKey, signal, { providerId, endpoint } = {}) {
@@ -92,10 +130,19 @@ export class ImageGenerationService {
     assertAllowed(); signal.throwIfAborted(); this.store.config.assertCurrent();
     const reference = imageGenerationCredential(provider), credentialRevision = this.credentialRevisions.get(reference) ?? 0;
     let apiKey;
-    try { apiKey = (await this.ctx?.credentials?.resolve?.(reference))?.value; }
-    catch { throw new ChannelError('IMAGE_GENERATION_CREDENTIAL', '本地应用无法读取生图密钥，请检查凭据服务'); }
-    this.credentialStates.set(reference, !!apiKey);
-    if (!apiKey) throw new ChannelError('IMAGE_GENERATION_CREDENTIAL', '尚未保存生图 API Key，请在设置 → 生图 API 单独保存密钥');
+    try {
+      apiKey = (await this.ctx?.credentials?.resolve?.(reference))?.value;
+      if (!apiKey && !signal.aborted) {
+        const legacy = await this.legacyCredential(provider);
+        if (legacy && !signal.aborted) apiKey = (await this.ctx.credentials.resolve(legacy))?.value;
+      }
+    } catch {
+      signal.throwIfAborted(); assertAllowed();
+      throw new ChannelError('IMAGE_GENERATION_CREDENTIAL', '本地应用无法读取或确认生图密钥的接口归属，请检查凭据服务或为此接口重新保存密钥');
+    }
+    signal.throwIfAborted(); assertAllowed();
+    if ((this.credentialRevisions.get(reference) ?? 0) === credentialRevision) this.credentialStates.set(reference, !!apiKey);
+    if (!apiKey) throw new ChannelError('IMAGE_GENERATION_CREDENTIAL', '尚未保存生图 API Key，请在设置 → 生图 API 专门为此接口保存密钥');
     const timeout = AbortSignal.timeout(provider.timeoutSeconds * 1000), combined = AbortSignal.any([signal, timeout]);
     const selectedSize = size ?? provider.size;
     let responseSummary = {}, stage = 'request';
@@ -119,7 +166,7 @@ export class ImageGenerationService {
       }
       let json;
       stage = 'response';
-      const responseBytes = await readResponse(response, combined);
+      const responseBytes = await readResponse(response, combined, MAX_JSON_BYTES);
       try { json = JSON.parse(responseBytes.toString('utf8')); }
       catch (error) { if (error instanceof ChannelError || combined.aborted) throw error; throw new ChannelError('IMAGE_GENERATION_RESPONSE', '生图 API 没有返回兼容的 JSON 结果'); }
       current();
@@ -146,18 +193,18 @@ export class ImageGenerationService {
         const sameOrigin = url.origin === new URL(provider.endpoint).origin;
         if (url.username || url.password || url.href.length > 8192 || url.hash || !(url.protocol === 'https:' || sameOrigin && url.protocol === 'http:'))
           throw new ChannelError('IMAGE_GENERATION_RESPONSE', '生图 API 返回的图片地址不受支持');
-        if (!sameOrigin) {
-          const addresses = await this.lookupImpl(url.hostname, { all: true }); current();
-          if (!addresses.length || addresses.some(item => privateAddress(item.address))) throw new ChannelError('IMAGE_GENERATION_RESPONSE', '生图 API 返回了本机或内网资源地址，未读取该资源');
-        }
-        // A provider-supplied download URL never receives the API credential.
+        if (!sameOrigin)
+          throw new ChannelError('IMAGE_GENERATION_RESPONSE', '生图 API 返回了跨源图片地址；请配置该接口返回 base64/data URI 或同源图片链接');
+        // Only follow URLs on the administrator-configured provider origin.
+        // A separate DNS lookup cannot pin Electron net.fetch's later resolution,
+        // so accepting a checked cross-origin URL would permit DNS rebinding SSRF.
         const download = await this.fetchImpl(url.href, { redirect: 'error', signal: combined });
         if (!download.ok) { await download.body?.cancel(); throw new ChannelError('IMAGE_GENERATION_DOWNLOAD', '图片已生成，但下载失败或链接已过期，尚未回传微信'); }
-        bytes = await readResponse(download, combined);
+        bytes = await readResponse(download, combined, MAX_IMAGE_BYTES);
       } else throw new ChannelError('IMAGE_GENERATION_EMPTY', '生图 API 没有返回图片数据（base64 和图片链接均为空），未保存图片；本次未自动重复请求');
       current();
       let info;
-      try { info = inspectAssetImage(bytes, { maxBytes: MAX_RESPONSE_BYTES }); } catch { throw new ChannelError('IMAGE_GENERATION_RESPONSE', '生图 API 返回的内容不是有效图片'); }
+      try { info = inspectAssetImage(bytes, { maxBytes: MAX_IMAGE_BYTES }); } catch { throw new ChannelError('IMAGE_GENERATION_RESPONSE', '生图 API 返回的内容不是有效图片'); }
       if (!['image/png', 'image/jpeg'].includes(info.mediaType)) throw new ChannelError('IMAGE_GENERATION_FORMAT', '请将生图 API 的输出格式设为 PNG 或 JPEG，以便原生回传微信');
       return { bytes, mediaType: info.mediaType, extension: info.mediaType === 'image/png' ? '.png' : '.jpg', providerId: provider.id, providerName: provider.name, model: selectedModel,
         sendAs: bytes.length > WORK_ARTIFACT_LIMITS.imageBytes ? 'file' : 'image' };

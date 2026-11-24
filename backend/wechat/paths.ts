@@ -3,12 +3,12 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  writeFileSync,
   lstatSync,
   realpathSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { BridgeError } from "@napcat-wechat/protocol";
+import { atomicJson } from '../storage/atomic-json.ts';
 
 /** The launcher supplies its own location, never process.cwd(). */
 export function projectPaths(root: string) {
@@ -58,14 +58,19 @@ export function protectStorage(root: string) {
     marker = path.join(p.state, "private-acl-v1.json");
   const names = ["storage", ".cache", "config/ai.json"];
   if (existsSync(marker)) {
-    const applied = JSON.parse(readFileSync(marker, "utf8")).protectedPaths;
-    if (
-      Array.isArray(applied) &&
-      names
-        .filter((n) => existsSync(path.join(root, n)))
-        .every((n) => applied.includes(n))
-    )
-      return;
+    try {
+      const applied = JSON.parse(readFileSync(marker, "utf8"))?.protectedPaths;
+      if (
+        Array.isArray(applied) &&
+        applied.every((name) => typeof name === 'string' && names.includes(name)) &&
+        names
+          .filter((n) => existsSync(path.join(root, n)))
+          .every((n) => applied.includes(n))
+      )
+        return;
+    } catch {
+      // An interrupted marker is not proof of protection; reapply the ACLs.
+    }
   }
   const system32 = path.join(process.env.SystemRoot || "C:\\Windows", "System32");
   const identity = execFileSync(path.join(system32, "whoami.exe"), ["/user", "/fo", "csv", "/nh"], {
@@ -107,14 +112,10 @@ export function protectStorage(root: string) {
     );
     protectedPaths.push(name);
   }
-  writeFileSync(
-    marker,
-    JSON.stringify({
-      at: Date.now(),
-      policy:
-        "current Windows user and SYSTEM; no client or system directories modified",
-      protectedPaths,
-    }),
-    { mode: 0o600 },
-  );
+  atomicJson(marker, {
+    at: Date.now(),
+    policy:
+      "current Windows user and SYSTEM; no client or system directories modified",
+    protectedPaths,
+  });
 }

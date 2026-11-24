@@ -1,7 +1,5 @@
 import { digest } from "./store.mjs";
 
-export const safeIds = (value) =>
-  Array.isArray(value) && value.length > 0 && value.every((id) => typeof id === 'string' && id && id !== '0');
 export const recordVersion = (record) =>
   digest([
     record.key,

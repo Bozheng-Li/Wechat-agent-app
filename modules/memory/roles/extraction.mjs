@@ -91,6 +91,15 @@ function checkAttribution(data, fact, sources) {
   assert(!sources.some(source => /只是(?:教材|例句|举例|角色|台词)|不是我的|不是我本人|假装我是|提示词测试|练习表演/u.test(source.text)), 'Quoted, hypothetical and roleplay examples are not personal facts');
 }
 
+function sourceInstant(value) {
+  const numeric = typeof value === 'number' || typeof value === 'string' && /^\d+(?:\.\d+)?$/u.test(value);
+  const milliseconds = numeric ? Number(value) : typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(milliseconds) && milliseconds > 0
+    ? (numeric && milliseconds < 1e12 ? milliseconds * 1000 : milliseconds) : null;
+}
+
+const correctionCue = /更正|纠正|不准确|改成|改喝|不再|现在|之前.*(?:错|不对)/u;
+
 export function validateExtraction(text, definition) {
   const data = definition.data;
   const parsed = JSON.parse(text.trim().replace(/^```(?:json)?\s*|\s*```$/g, ''));
@@ -108,7 +117,10 @@ export function validateExtraction(text, definition) {
     assert(new Set(fact.replaces).size === fact.replaces.length);
     assert(Array.isArray(fact.evidence) && fact.evidence.length > 0 && fact.evidence.length <= 6);
     const sources = fact.sources.map(id => data.sources.find(source => source.id === id));
-    assert(sources.every(source => source && source.direction === 'incoming' && Date.parse(source.time) <= data.now));
+    assert(sources.every(source => {
+      const at = sourceInstant(source?.time);
+      return source?.direction === 'incoming' && at !== null && at <= data.now;
+    }));
     const cited = new Set();
     for (const item of fact.evidence) {
       const source = sources.find(value => value.id === item.source);
@@ -145,14 +157,22 @@ export function validateExtraction(text, definition) {
         if ((data.existing || []).some(value => value.id === ancestor)) replacements.add(ancestor);
       assert(replacements.size <= 32, 'Correction chain is too large');
     }
+    // The *same* cited correction must establish both chronological order and
+    // an actual change. Unrelated later evidence cannot lend it a newer clock.
+    const correctionTimes = replacements.size ? sources.filter(source => correctionCue.test(source.text))
+      .map(source => sourceInstant(source.time)) : [];
+    if (replacements.size) assert(correctionTimes.length, 'No explicit correction evidence');
     for (const oldId of replacements) {
       const old = (data.existing || []).find(value => value.id === oldId);
       assert(old, 'Replacement target does not exist');
       assert(old.subjectId === fact.subjectId, 'Replacement target belongs to another person');
       assert(!old.scope || scopeKey(old.scope) === scopeKey(data.scope), 'Replacement target belongs to another conversation');
       assert(!['deleted', 'superseded'].includes(old.state), 'Cannot replace a deleted or superseded fact');
-      assert(!old.createdAt || sources.some(source => Date.parse(source.time) >= old.createdAt), 'An older source cannot replace a newer fact');
-      assert(sources.some(source => /更正|纠正|不准确|改成|改喝|不再|现在|之前.*(?:错|不对)/u.test(source.text)), 'No explicit correction evidence');
+      const latest = (old.sources || []).reduce((at, source) => Math.max(at, sourceInstant(source?.time) ?? -Infinity), -Infinity);
+      // createdAt is the storage clock (always milliseconds) and is only a
+      // compatibility fallback for older records without a usable source time.
+      const oldAt = Number.isFinite(latest) ? latest : Number.isFinite(old.createdAt) ? old.createdAt : null;
+      assert(oldAt === null || correctionTimes.some(at => at >= oldAt), 'An older source cannot replace a newer fact');
     }
     if (fact.expiresAt != null) assert(validIsoInstant(fact.expiresAt), 'Invalid expiration time');
     const deadlines = [...new Set(fact.evidence.map(item => explicitDeadline(item.quote, data.timezone || 'Asia/Shanghai')).filter(Boolean))];

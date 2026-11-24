@@ -8,7 +8,7 @@ import { MediaLibrary } from "../modules/media/library.mjs";
 import { inspectAssetImage } from "../modules/media/image-format.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), temporary = path.join(repo, 'storage/tmp');
-const embedded = path.join(repo, 'storage/cache/dsh-plugin-python-3.13.9-v1/python.exe');
+const embedded = path.join(repo, 'runtime/python/python.exe');
 const python = process.env.WECHAT_TEST_PYTHON || (fs.existsSync(embedded) ? embedded : 'python');
 // Python fixture startup can exceed five seconds during Windows parallel runs.
 const pythonFixtureTimeoutMs = 30000;
@@ -20,12 +20,71 @@ function fixture(t, options = {}) {
   t.after(() => { library.close(); const absolute = fs.realpathSync(root), relative = path.relative(temporary, absolute); assert(relative.startsWith('asset-conversion-') && !relative.includes('..')); fs.rmSync(absolute, { recursive: true, force: true }); });
   return { library, account, add(data, name) { return library.import(account, { name, data: data.toString('base64'), kind: 'sticker' }).assetIds[0]; } };
 }
+function webpChunk(type, bytes) {
+  const header = Buffer.alloc(8); header.write(type, 0, 'ascii'); header.writeUInt32LE(bytes.length, 4);
+  return Buffer.concat([header, bytes, Buffer.alloc(bytes.length & 1)]);
+}
+function webpAnimation({ frames = 1, chunksPerFrame = 1 } = {}) {
+  const frameImage = webpChunk('VP8L', Buffer.from('2f0000000001', 'hex'));
+  const frame = webpChunk('ANMF', Buffer.concat([Buffer.alloc(16), ...Array.from({ length: chunksPerFrame - 1 }, () => webpChunk('JUNK', Buffer.alloc(0))), frameImage]));
+  return webpX([webpChunk('ANIM', Buffer.alloc(6)), ...Array.from({ length: frames }, () => frame)], true);
+}
+
+function webpX(chunks = [], animated = false) {
+  const canvas = Buffer.alloc(10); // 1×1 canvas; only set the animation flag when needed.
+  if (animated) canvas[0] = 2;
+  const body = Buffer.concat([Buffer.from('WEBP'), webpChunk('VP8X', canvas), ...chunks]);
+  const riff = Buffer.alloc(8); riff.write('RIFF', 0, 'ascii'); riff.writeUInt32LE(body.length, 4);
+  return Buffer.concat([riff, body]);
+}
+
+test('WebP rejects empty frame headers and nested animation containers without recursion', () => {
+  const vp8 = Buffer.from('3090009d012a01000100', 'hex');
+  // 1×1 keyframe with a declared nonempty partition but no partition bytes.
+  assert.throws(() => inspectAssetImage(webpX([webpChunk('VP8 ', vp8)])), { code: 'ASSET_IMAGE_INVALID' });
+  const reservedVersion = Buffer.from([0x38, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x01, 0x00, 0x01, 0x00, 0xaa]);
+  assert.throws(() => inspectAssetImage(webpX([webpChunk('VP8 ', reservedVersion)])), { code: 'ASSET_IMAGE_INVALID' });
+  const vp8l = Buffer.from('2f00000000', 'hex');
+  // RIFF padding is present, but is outside the declared payload.
+  assert.throws(() => inspectAssetImage(webpX([webpChunk('VP8L', vp8l)])), { code: 'ASSET_IMAGE_INVALID' });
+  const frame = content => webpChunk('ANMF', Buffer.concat([Buffer.alloc(16), content]));
+  const nested = frame(frame(webpChunk('VP8L', Buffer.concat([vp8l, Buffer.alloc(1)]))));
+  assert.throws(() => inspectAssetImage(webpX([webpChunk('ANIM', Buffer.alloc(6)), nested], true)),
+    { code: 'ASSET_IMAGE_INVALID' });
+});
+
+test('WebP rejects excessive RIFF chunks and reserved VP8X feature bits', () => {
+  const reservedFlags = webpX([], false);
+  reservedFlags[20] = 0x01;
+  assert.throws(() => inspectAssetImage(reservedFlags), { code: 'ASSET_IMAGE_INVALID' });
+  const manyFrames = webpAnimation({ frames: 40000, chunksPerFrame: 1 });
+  assert.throws(() => inspectAssetImage(manyFrames), { code: 'ASSET_IMAGE_INVALID' });
+  const manySubchunks = webpAnimation({ frames: 20, chunksPerFrame: 4000 });
+  assert.throws(() => inspectAssetImage(manySubchunks), { code: 'ASSET_IMAGE_INVALID' });
+});
+
+test('WebP extended canvas is rejected until a structurally valid image frame exists', () => {
+  for (const chunks of [[], [webpChunk('EXIF', Buffer.from([1, 2]))], [webpChunk('VP8 ', Buffer.alloc(0))],
+    [webpChunk('VP8 ', Buffer.alloc(10))]])
+    assert.throws(() => inspectAssetImage(webpX(chunks)), { code: 'ASSET_IMAGE_INVALID' });
+});
+
 function makeImage(format) {
   const source = format === 'GIF'
     ? "from PIL import Image; import io,sys; data=io.BytesIO(); frames=[Image.new('RGB',(8,6),(255,0,0)),Image.new('RGB',(8,6),(0,0,255))]; frames[0].save(data,format='GIF',save_all=True,append_images=frames[1:],duration=50,loop=0); sys.stdout.buffer.write(data.getvalue())"
     : "from PIL import Image; import io,sys; data=io.BytesIO(); Image.new('RGB',(8,6),(10,20,30)).save(data,format='WEBP',lossless=True); sys.stdout.buffer.write(data.getvalue())";
   const result = spawnSync(python, ['-c', source], { windowsHide: true, timeout: pythonFixtureTimeoutMs }); assert.equal(result.status, 0); return result.stdout;
 }
+
+function makeAnimatedWebp() {
+  const source = "from PIL import Image; import io,sys; data=io.BytesIO(); frames=[Image.new('RGB',(8,6),(255,0,0)),Image.new('RGB',(8,6),(0,0,255))]; frames[0].save(data,format='WEBP',save_all=True,append_images=frames[1:],duration=50,loop=0); sys.stdout.buffer.write(data.getvalue())";
+  const result = spawnSync(python, ['-c', source], { windowsHide: true, timeout: pythonFixtureTimeoutMs }); assert.equal(result.status, 0); return result.stdout;
+}
+
+test('animated WebP frames remain structurally readable without recursive ANMF parsing', { skip: !pythonReady && 'Pillow is required for native image conversion checks' }, () => {
+  const animated = makeAnimatedWebp();
+  assert.deepEqual(inspectAssetImage(animated), { mediaType: 'image/webp', extension: 'webp', width: 8, height: 6 });
+});
 
 test('PNG send preparation preserves original bytes without requiring a Python installation', async t => {
   const f = fixture(t, { pythonPath: path.join(repo, 'storage/tmp/does-not-exist.exe') }), id = f.add(png, '方块.png');

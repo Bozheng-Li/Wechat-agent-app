@@ -1,23 +1,12 @@
 import { runLocalAgent } from "./local-loop.mjs";
 import { promptText } from "../../prompts/loader.mjs";
 import { ChannelError } from "../../shared/contracts.mjs";
-import { availableModel, visionSelection } from "./models.mjs";
+import { availableModel } from "./models.mjs";
 import { webSearchTool } from "../tasks/conversation-tools.mjs";
 import { REPLY_STYLE_REVIEW_NOTE, needsConversationalRewrite } from "./reply-style.mjs";
 import { SearchService } from "../search/service.mjs";
 import { memoryCompressionPrompt } from "../../shared/memory-policy.mjs";
-import {
-  INTERNAL_OUTPUT_MODES,
-  buildWechatPrompt,
-  messageWithHistory,
-  memoryContext,
-  identityData,
-  scheduledData,
-  imageQualityContext,
-  applyFixedReplyBoundaries,
-} from "../../prompts/reply/compose.mjs";
-import { completedText, retryableEmptyResponse } from "./output.mjs";
-import { emptyResponseRetryNote } from '../../prompts/reply/delivery.mjs';
+import { imageQualityContext, applyFixedReplyBoundaries } from "../../prompts/reply/compose.mjs";
 import { reviewMemoryDraft } from '../memory/roles/reflection.mjs';
 import { stickerDescriptions } from '../media/description.mjs';
 import { TIME_DEFAULTS } from '../../shared/time-settings.mjs';

@@ -36,6 +36,8 @@ export function rpcHandler(service, isDisposed = () => false) {
           'persona.create',
           'persona.select',
           'persona.delete',
+          'persona.history',
+          'persona.history.get',
           'persona.candidates',
           'persona.distill',
           'persona.chat',

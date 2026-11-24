@@ -426,9 +426,11 @@ export class ImageMemory {
       state.settings.retentionDays === null ? null : item.capturedAt + state.settings.retentionDays * 86400000;
     // Save the pixels and index before optional preview work. A converter outage
     // must never discard the original or delay its availability until a retry.
-    this.writeBytes(this.file(state, id, false, item.digest), bytes);
     state.items[id] = item;
-    this.save(state);
+    this.publishVersion(state, item, bytes);
+    this.errors.delete(state.key);
+    if (previous && previous.digest !== item.digest) this.discardVersion(state, id, previous.digest);
+    if (previous?.hasThumbnail) this.discardVersion(state, id, previous.thumbnailDigest, true);
     let preview, previewError;
     try {
       preview = await this.thumbnailMaker(bytes, signal);
@@ -451,12 +453,13 @@ export class ImageMemory {
     )
       return null;
     if (preview && !previewError) {
-      this.writeBytes(this.file(state, id, true, sha(preview)), preview);
       state.items[id].hasThumbnail = true;
       state.items[id].thumbnailDigest = sha(preview);
-    } else state.items[id].thumbnailError = previewError;
-    this.save(state);
-    this.errors.delete(state.key);
+      this.publishVersion(state, state.items[id], preview, true);
+    } else {
+      state.items[id].thumbnailError = previewError;
+      this.save(state);
+    }
     return state.items[id];
   }
   describe(input, id, description) {
@@ -572,6 +575,22 @@ export class ImageMemory {
     if (!state.settings.enabled || !item || item.digest !== reference.digest)
       throw fail('IMAGE_MEMORY_CHANGED', '图片记忆已删除、到期或停用，未继续使用旧图片');
     this.content(reference, reference.id);
+  }
+  // Only retire the exact digest path owned by the just-replaced index row.
+  // Never scan for unknown files or unlink a path during uncertain transaction recovery.
+  discardVersion(state, id, digest, preview = false) {
+    try { fs.unlinkSync(this.file(state, id, preview, digest)); }
+    catch (error) { if (error.code !== 'ENOENT') this.errors.set(state.key, '部分旧图片文件暂未清理，当前图片记录仍然有效'); }
+  }
+  publishVersion(state, item, bytes, preview = false) {
+    const digest = preview ? item.thumbnailDigest : item.digest;
+    const file = this.file(state, item.id, preview, digest), existed = fs.existsSync(file);
+    this.writeBytes(file, bytes);
+    try { this.save(state); }
+    catch (error) {
+      if (!existed && error.code !== 'CONFIG_RECOVERY_FAILED') this.discardVersion(state, item.id, digest, preview);
+      throw error;
+    }
   }
   removeState(state, ids, reason = 'deleted') {
     for (const id of ids) {

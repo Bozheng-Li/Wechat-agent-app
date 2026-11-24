@@ -161,10 +161,10 @@ export class WechatChannel {
   }
   assertAllowed(item) {
     const status = this.transport.status(), settings = this.store.settings(item.record.accountId);
-    // Scheduled sends are owned by the task scheduler and answer to the 定时任务
-    // switch; ordinary replies answer to 自动回复.
+    // Only actual scheduled tasks answer to 定时任务. Immediate recovery reuses
+    // their queue but remains an ordinary reply governed by 自动回复.
     const scope = { ...item.message, accountId: item.record.accountId };
-    const permitted = item.scheduled
+    const permitted = item.scheduled && !item.scheduled.recovery
       ? conversationAuthorized(this.store, scope) && schedulesEnabled(settings)
       : conversationEligible(this.store, scope);
     if (

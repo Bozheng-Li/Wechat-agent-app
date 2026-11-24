@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, safeStorage, shell
 const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
-const { createUpdater } = require('./updates.cjs');
+const { createUpdater, createUpdateOperationTracker } = require('./updates.cjs');
 // app.getVersion() reports Electron's own version when the entry is a script
 // file (tests, npm start), so the release version comes from the package itself.
 const { version: PACKAGE_VERSION } = require('../package.json');
@@ -123,14 +123,15 @@ async function runDesktop({ dataHome = process.env.WECHAT_APP_HOME, show = true,
   // Update checks and installer downloads stay in the main process; the renderer
   // has no network access and never receives the installer bytes.
   const updater = createUpdater({ currentVersion: PACKAGE_VERSION, directory: app.getPath('userData') });
+  const updateDownloads = createUpdateOperationTracker();
   const settle = operation => operation.then(value => ({ ok: true, value }),
     error => ({ ok: false, error: { code: error.code || 'UPDATE_FAILED', message: error.message || '更新操作未完成' } }));
   ipcMain.handle('wechat-app:update-check', async event => { owner(event); return settle(updater.check()); });
   ipcMain.handle('wechat-app:update-download', async event => {
     owner(event);
-    return settle(updater.download(progress => {
+    return settle(updateDownloads.run(() => updater.download(progress => {
       if (!window.isDestroyed()) window.webContents.send('wechat-app:update-progress', progress);
-    }));
+    })));
   });
   ipcMain.handle('wechat-app:update-cancel', async event => { owner(event); return { ok: true, value: updater.cancel() }; });
   ipcMain.handle('wechat-app:update-install', async event => {
@@ -163,6 +164,7 @@ async function runDesktop({ dataHome = process.env.WECHAT_APP_HOME, show = true,
   window.on('close', event => { if (!quitting) { event.preventDefault(); window.hide(); } });
   const stop = () => stopping ??= (async () => {
     quitting = true; for (const controller of active.values()) controller.abort();
+    await updateDownloads.close(() => updater.cancel());
     // Startup may still be running: wait for it so the stores close in order.
     await appReady.catch(() => {});
     await application?.close();

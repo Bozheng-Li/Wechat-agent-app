@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parse as parseYAML } from 'yaml';
 import { atomicBytes } from './atomic-text.mjs';
+import { acquireLock } from './locks.mjs';
+import { copyDataRoot } from './copy-root.mjs';
 import { ChannelError } from '../../shared/contracts.mjs';
 
 /**
@@ -208,27 +210,6 @@ export function applySwitch(home, plan) {
   });
 }
 
-function copyTree(source, target, { skip } = {}) {
-  let bytes = 0;
-  const stack = [['', source]];
-  while (stack.length) {
-    const [relative, current] = stack.pop();
-    // A recursive tree can only be produced by a mistake (a nested target or a
-    // reparse point); refuse instead of filling the disk.
-    if (relative.split(path.posix.sep).length > 64) throw new ChannelError('DATA_ROOT_OVERLAP', '目录层级过深，已停止复制');
-    const destination = relative ? path.join(target, relative) : target;
-    fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      if (skip(entry.name, relative)) continue;
-      const from = path.join(current, entry.name), to = path.join(destination, entry.name);
-      if (entry.isDirectory()) stack.push([path.posix.join(relative, entry.name), from]);
-      else if (entry.isSymbolicLink()) continue;
-      else { fs.copyFileSync(from, to); bytes += fs.statSync(to).size; if (bytes > MAX_BYTES) throw new ChannelError('DATA_ROOT_TOO_LARGE', '数据目录超过 8 GB，已停止复制'); }
-    }
-  }
-  return bytes;
-}
-
 /**
  * Runs on startup, before the store opens. Copy first, then publish the pointer;
  * a failure keeps the previous root and records why.
@@ -241,27 +222,26 @@ export function resolveDataRoot(home) {
   const { mode, target, source: from } = location.pending;
   const destination = typeof target === 'string' && path.isAbsolute(target) ? path.resolve(target) : undefined;
   const origin = typeof from === 'string' && path.isAbsolute(from) ? from : location.root;
-  // Only a directory this run created may be removed again on failure; an
-  // existing directory belongs to the owner and is never deleted.
-  const created = destination ? !fs.existsSync(destination) : false;
   try {
     if (!destination) throw new ChannelError('INVALID_STORAGE_PATH', '数据目录路径无效');
+    if (!['copy', 'use'].includes(mode)) throw new ChannelError('INVALID_REQUEST', '待执行的迁移方式无效');
     if (destination === path.parse(destination).root) throw new ChannelError('INVALID_STORAGE_PATH', '不能使用磁盘根目录');
     if (mode === 'copy' && (withinDirectory(origin, destination) || withinDirectory(destination, origin)))
       throw new ChannelError('DATA_ROOT_OVERLAP', '新数据目录与当前数据目录互相包含，已停止复制');
-    const described = describeDataRoot(destination, { current: location.root });
-    if (described.locked) throw new ChannelError('DATA_ROOT_LOCKED', '目标数据目录正被另一个实例使用');
+    let storeId;
+    const publish = owner => writeLocation(home, { root: destination, storeId: owner });
     if (mode === 'copy') {
       if (!fs.existsSync(origin)) throw new ChannelError('DATA_ROOT_SOURCE_MISSING', '原数据目录不存在');
-      copyTree(origin, destination, { skip: (name) => VOLATILE.has(name) });
-    } else fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
-    fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
-    writeLocation(home, { root: destination, storeId: described.storeId });
-    return { root: destination, source: mode === 'copy' ? 'copied' : 'switched', storeId: described.storeId };
-  } catch (error) {
-    if (created && destination) {
-      try { fs.rmSync(destination, { recursive: true, force: true }); } catch { /* Keep the failure report. */ }
+      storeId = copyDataRoot(origin, destination, { volatile: VOLATILE, publish });
+    } else {
+      const lock = acquireLock(destination);
+      try { storeId = configStoreId(destination); publish(storeId); }
+      finally { lock.release(); }
     }
+    return { root: destination, source: mode === 'copy' ? 'copied' : 'switched', storeId };
+  } catch (error) {
+    // Both the original and any incomplete copy stay available. A destination
+    // may have acquired other files meanwhile, so it is never recursively erased.
     writeLocation(home, {
       root: location.root,
       storeId: location.storeId,

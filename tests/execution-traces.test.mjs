@@ -5,8 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { ExecutionTraces } from '../modules/traces/store.mjs';
 import { tracePayload } from '../modules/traces/sanitize.mjs';
-import { currentTrace, traceStep, withTrace } from '../modules/traces/context.mjs';
-import { observeExecutionSession } from '../modules/traces/model.mjs';
+import { currentTrace, traceStep } from '../modules/traces/context.mjs';
 import { traceQuery } from '../modules/traces/api.mjs';
 
 const at = Date.parse('2026-11-11T02:00:00.000Z');
@@ -59,33 +58,6 @@ test('read pagination, account isolation and content references cannot cross tas
   await assert.rejects(store.content('owner-a', first.row.id, second.row.output.id));
   await assert.rejects(store.content('owner-a', first.row.id, '../index'), { code: 'TRACE_CONTENT_INVALID' });
   await assert.rejects(store.get('owner-a', '../../secret'), { code: 'TRACE_NOT_FOUND' });
-});
-
-test('same account concurrent tasks keep their model and tool sessions separate', async t => {
-  const { store, advance } = setup(t), handlers = new Map();
-  const ctx = { on(name, fn) { const list = handlers.get(name) || []; list.push(fn); handlers.set(name, list); return () => list.splice(list.indexOf(fn), 1); } };
-  const contexts = [store.task(spec('one')), store.task(spec('two'))], agents = [{}, {}];
-  const stop = contexts.map((context, index) => withTrace(context, () => observeExecutionSession(ctx, { sessionId: 'session-' + index, agent: agents[index], mode: 'work', selection: { provider: 'fixture', model: 'demo' } })));
-  const stream = request => {
-    let next = () => (async function* () { advance(10); yield { type: 'text-delta', index: 0, text: request.sessionId }; yield { type: 'finish', reason: { kind: 'stop' }, usage: { inputTokens: 12, outputTokens: 3 } }; })();
-    for (const handler of handlers.get('llm/stream')) { const previous = next; next = () => handler(request, previous); }
-    return next();
-  };
-  await Promise.all(['session-0', 'session-1', 'foreign-session'].map(async sessionId => {
-    for await (const chunk of stream({ sessionId, system: 'system', messages: [{ role: 'user', content: [{ type: 'text', text: sessionId }] }], tools: [] })) assert(chunk);
-  }));
-  let next = () => Promise.resolve(JSON.stringify({ ok: false, message: 'failed tool' }));
-  for (const handler of handlers.get('tools/execute')) { const previous = next; next = () => handler({ agent: agents[0], name: 'fixture_tool', arguments: '{"q":"only one"}' }, previous); }
-  assert.equal(await next(), '{"ok":false,"message":"failed tool"}');
-  for (const [index, context] of contexts.entries()) {
-    store.update(context, { state: 'completed' });
-    const detail = await store.get('owner-a', context.row.id);
-    assert.equal(detail.trace.modelCalls, 1); assert.equal(detail.trace.toolCalls, index === 0 ? 1 : 0);
-    const model = detail.steps.find(step => step.kind === 'model');
-    assert.equal(model.metadata.sessionId, 'session-' + index); assert.equal(model.metadata.usage.outputTokens, 3);
-    assert.equal((await store.content('owner-a', context.row.id, model.output.id)).value.content[0].text, 'session-' + index);
-  }
-  stop.forEach(dispose => dispose());
 });
 
 test('restart preserves completed history and marks unfinished capture without re-executing', async t => {

@@ -6,7 +6,7 @@ import { bytes, fields, fv, ld, num, signed, encodeCgiBody, decodeCgiBody, type 
 // against the authenticated PC responses. URLs never leave the worker.
 export const STICKER_LIMIT = 2000;
 export const stickerMd5 = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
-const fail = (message: string): never => { throw new BridgeError('ERR_STICKER_PROTOCOL', message); };
+function fail(message: string): never { throw new BridgeError('ERR_STICKER_PROTOCOL', message); }
 function one(list: Field[], tag: number, wire: number, required = true) {
   const selected = list.filter(field => field.tag === tag);
   if (selected.length > 1 || selected.length && selected[0].wire !== wire || required && !selected.length)

@@ -22,7 +22,7 @@ const runtimeReady = process.platform === 'win32' && process.arch === 'x64' &&
   ['runtime/python/python.exe', 'runtime/native_login_worker.py', 'runtime/wechat39-engine/manifest.json'].every(file => fs.existsSync(path.join(resources, file)));
 function send(message) { if (process.connected) process.send(message, () => {}); }
 function publicDeliveryParts(value) {
-  if (!Array.isArray(value) || value.length > 256 || !value.every((part, index) => part?.index === index && ['text', 'image', 'face', 'file'].includes(part.type) &&
+  if (!Array.isArray(value) || !value.every((part, index) => part?.index === index && ['text', 'image', 'face', 'file'].includes(part.type) &&
     ['acknowledged', 'unknown', 'not-sent'].includes(part.state) && (part.state !== 'acknowledged' || typeof part.serverMessageId === 'string' && part.serverMessageId && part.serverMessageId !== '0'))) return null;
   return value.map(part => ({ index: part.index, type: part.type, state: part.state, ...(part.state === 'acknowledged' ? { serverMessageId: part.serverMessageId } : {}),
     ...(part.type === 'text' && typeof part.text === 'string' && part.text.length <= 24000 ? { text: part.text } : {}),

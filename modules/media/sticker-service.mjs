@@ -91,21 +91,22 @@ export class WechatStickerService {
     })().finally(() => this.describing.delete(accountId));
     this.describing.set(accountId, pending); return pending;
   }
-  enqueue(accountId, key, task) {
-    if (this.pending.has(key)) return this.pending.get(key).promise;
-    if (this.pending.size >= MEDIA_LIBRARY_LIMITS.accountAssets) return Promise.resolve({ skipped: true, reason: '待保存的表情过多，本轮排队已满' });
-    const item = { accountId };
+  enqueue(accountId, key, task, signal = this.controller.signal) {
+    const previous = this.pending.get(key);
+    if (previous && !previous.signal.aborted) return previous.promise;
+    if (!previous && this.pending.size >= MEDIA_LIBRARY_LIMITS.accountAssets) return Promise.resolve({ skipped: true, reason: '待保存的表情过多，本轮排队已满' });
+    const item = { accountId, signal };
     const promise = this.tail.then(async () => {
       await new Promise(resolve => setImmediate(resolve));
-      this.check(accountId); return task();
+      this.check(accountId, signal); return task();
     })
       .catch(failure => {
-        if (!this.controller.signal.aborted && !['ACCOUNT_CHANGED', 'CANCELLED'].includes(failure.code)) {
+        if (!signal.aborted && !this.controller.signal.aborted && !['ACCOUNT_CHANGED', 'CANCELLED'].includes(failure.code)) {
           const previous = this.progress.get(accountId) || {};
           this.progress.set(accountId, { ...previous, failed: (previous.failed || 0) + 1, lastError: publicError(failure, '表情原图暂未保存，可重新收集').message });
         }
         return { failed: true };
-      }).finally(() => this.pending.delete(key));
+      }).finally(() => { if (this.pending.get(key) === item) this.pending.delete(key); });
     item.promise = promise; this.pending.set(key, item); this.tail = promise;
     return promise;
   }
@@ -128,18 +129,19 @@ export class WechatStickerService {
         const result = this.channel.library.saveWechatSticker(accountId, { md5: item.md5, source: 'favorite', favorite: true, ordinal: index + 1 });
         if (result.skipped) { skipped++; continue; }
         if (result.imported) imported++;
-        if (!result.asset.bytes && item.previewAvailable && this.channel.transport.readStickerContent) {
+        if (item.previewAvailable && this.channel.transport.readStickerContent &&
+            (!result.asset.bytes || result.asset.previewQuality !== 'original')) {
           previews++;
+          const previewSignal = this.signalFor(accountId);
           this.enqueue(accountId, accountId + ':favorite:' + item.md5, async () => {
-            const signal = this.signalFor(accountId);
-            const media = await this.channel.transport.readStickerContent({ accountId, md5: item.md5 }, signal);
-            this.check(accountId);
+            const media = await this.channel.transport.readStickerContent({ accountId, md5: item.md5 }, previewSignal);
+            this.check(accountId, previewSignal);
             if (media.stickerMd5 !== item.md5) throw new ChannelError('STICKER_CONTENT_MISMATCH', '返回的表情原图不属于选中的表情');
             const favorite = this.channel.library.account(accountId).assets.find(asset => asset.nativeSticker?.md5 === item.md5)?.nativeSticker.favorite === true;
             const saved = this.channel.library.saveWechatSticker(accountId, { md5: item.md5, source: 'favorite', favorite,
               content: decodeBase64(media.data, MEDIA_LIBRARY_LIMITS.imageBytes), quality: media.quality });
             this.scheduleDescriptions(accountId); return saved;
-          });
+          }, previewSignal);
         }
       }
       this.channel.library.reconcileFavorites(accountId, snapshot.items.map(item => item.md5), snapshot.fetchedAt || this.channel.now());
@@ -164,6 +166,7 @@ export class WechatStickerService {
     if (!historical && (!Number.isFinite(age) || age < -60000 || age > 600000)) return Promise.resolve({ skipped: true, reason: '这张表情不在最近可收集的时间范围内' });
     const face = message.message.find(segment => segment.type === 'face' && segment.data?.resourceId);
     const md5 = validStickerMd5(face.data.stickerMd5) ? face.data.stickerMd5 : undefined;
+    const signal = this.signalFor(accountId);
     return this.enqueue(accountId, accountId + ':chat:' + (md5 || face.data.resourceId), async () => {
       if (!this.canCollect(accountId, message)) return { skipped: true, reason: '来源会话已撤销授权或关闭收集，未保存这张表情' };
       let saved;
@@ -172,16 +175,17 @@ export class WechatStickerService {
         if (saved.skipped || saved.asset.bytes) { this.scheduleDescriptions(accountId); return saved; }
       }
       if (!this.channel.transport.media) return saved || { skipped: true, reason: '微信组件暂不支持读取表情原图' };
-      const media = await this.channel.transport.media({ accountId, peerId: message.peerId, messageId: message.serverMessageId || message.id, resourceId: face.data.resourceId, preferOriginal: true, preserveStickerOriginal: true }, this.signalFor(accountId));
-      this.check(accountId);
+      const media = await this.channel.transport.media({ accountId, peerId: message.peerId, messageId: message.serverMessageId || message.id, resourceId: face.data.resourceId, preferOriginal: true, preserveStickerOriginal: true }, signal);
+      this.check(accountId, signal);
       if (!this.canCollect(accountId, message)) return { skipped: true, reason: '来源会话已撤销授权或关闭收集，未保存这张表情' };
       if (md5 && media.stickerMd5 && md5 !== media.stickerMd5) throw new ChannelError('STICKER_CONTENT_MISMATCH', '聊天表情原图与消息标识不匹配');
       const result = this.channel.library.saveWechatSticker(accountId, { md5: md5 || (validStickerMd5(media.stickerMd5) ? media.stickerMd5 : undefined),
         source: 'chat', message, content: decodeBase64(media.data, MEDIA_LIBRARY_LIMITS.imageBytes), quality: media.quality });
       this.scheduleDescriptions(accountId); return result;
-    });
+    }, signal);
   }
-  async collectRecent(accountId, signal = this.controller.signal) {
+  async collectRecent(accountId, externalSignal) {
+    const signal = this.signalFor(accountId, externalSignal);
     this.check(accountId, signal);
     if (!this.channel.transport.recentStickers) throw new ChannelError('STICKER_UNAVAILABLE', '当前微信组件尚未提供最近聊天表情');
     const messages = await this.channel.transport.recentStickers({ accountId }, signal); this.check(accountId, signal);

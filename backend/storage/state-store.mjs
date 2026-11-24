@@ -6,6 +6,7 @@ import { migrateNamedDirectories } from "./initialize.mjs";
 import { validateArchiveView } from "./archive.mjs";
 import { writeArchiveSnapshot } from "./archive.mjs";
 import { withSourceLocks } from "./archive.mjs";
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -34,6 +35,9 @@ import { revokedObjects, personAuthorized } from '../../shared/authorization.mjs
 /** Markers kept on a view; symbol keys never reach the archive JSON. */
 const DIRTY = Symbol('unsaved changes');
 const WRITTEN = Symbol('written structure');
+const MAX_PERSONA_HISTORY_VERSIONS = 100;
+const MAX_PERSONA_HISTORY_SCAN = 10000;
+const MAX_PERSONA_PROMPT_BYTES = 160_000;
 
 /** Answers the archive layer's freshness check for a view that has unsaved state. */
 const UNSAVED = '\u0000unsaved';
@@ -385,6 +389,91 @@ export class StateStore {
         createdAt: entry.createdAt, updatedAt: entry.updatedAt || entry.createdAt,
         chars: Array.from(personaText(entry.persona)).length })),
     };
+  }
+  // Prompt writes use a truncated SHA-256 filename, making saved bodies immutable snapshots.
+  // Only the requested persona's managed directories are inspected; default also has legacy snapshots.
+  personaHistoryDirectories(id = this.activePersonaId()) {
+    if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,31}$/u.test(id) || !this.personaEntries().some(entry => entry.id === id))
+      throw new ChannelError('PERSONA_NOT_FOUND', '当前人设不存在，请刷新后重试');
+    const directories = [path.join(this.root, 'prompts/personas/entries', id, 'prompt')];
+    if (id === 'default') directories.push(path.join(this.root, 'prompts/personas/default/prompt'));
+    return directories.filter(directory => {
+      const relative = path.relative(this.root, directory);
+      if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
+        throw new ChannelError('PERSONA_HISTORY_INVALID', '人设历史路径无效');
+      let current = directory;
+      while (current !== this.root) {
+        try { if (fs.lstatSync(current).isSymbolicLink()) throw new ChannelError('PERSONA_HISTORY_INVALID', '人设历史目录不能是链接'); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+        current = path.dirname(current);
+      }
+      return fs.existsSync(directory) && fs.statSync(directory).isDirectory();
+    });
+  }
+  personaHistory() {
+    const activeId = this.activePersonaId();
+    if (!activeId) throw new ChannelError('PERSONA_NOT_FOUND', '当前人设不存在，请刷新后重试');
+    const currentText = personaText(this.persona());
+    const currentHash = createHash('sha256').update(currentText).digest('hex').slice(0, 24);
+    const candidates = new Map();
+    let inspected = 0, scanTruncated = false;
+    const addCandidate = (directory, id) => {
+      if (candidates.has(id)) return;
+      const file = path.join(directory, id + '.md');
+      let stat;
+      try { stat = fs.lstatSync(file); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_PERSONA_PROMPT_BYTES) return;
+      candidates.set(id, { id, file, savedAt: stat.mtimeMs, byteLength: stat.size });
+    };
+    for (const directory of this.personaHistoryDirectories(activeId)) {
+      const stream = fs.opendirSync(directory);
+      try {
+        for (;;) {
+          const entry = stream.readSync();
+          if (!entry) break;
+          if (++inspected > MAX_PERSONA_HISTORY_SCAN) { scanTruncated = true; break; }
+          if (!entry.isFile() || !/^[a-f0-9]{24}\.md$/u.test(entry.name)) continue;
+          addCandidate(directory, entry.name.slice(0, -3));
+        }
+      } finally { stream.closeSync(); }
+      if (scanTruncated) break;
+    }
+    // Directory enumeration is capped, but the current content-addressed file is
+    // known exactly and must remain recoverable even when the cap was reached.
+    for (const directory of this.personaHistoryDirectories(activeId)) addCandidate(directory, currentHash);
+    const ordered = [...candidates.values()].sort((a, b) => b.savedAt - a.savedAt || b.id.localeCompare(a.id));
+    const currentCandidate = candidates.get(currentHash);
+    const selected = ordered.slice(0, MAX_PERSONA_HISTORY_VERSIONS);
+    if (currentCandidate && !selected.some(version => version.id === currentHash)) selected[selected.length - 1] = currentCandidate;
+    const versions = [];
+    for (const candidate of selected) {
+      let text;
+      try { text = new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(candidate.file)).replace(/^\uFEFF/u, ''); }
+      catch { continue; }
+      if (createHash('sha256').update(text).digest('hex').slice(0, 24) !== candidate.id) continue;
+      versions.push({ id: candidate.id, savedAt: candidate.savedAt, chars: Array.from(text).length, current: candidate.id === currentHash });
+    }
+    versions.sort((a, b) => b.savedAt - a.savedAt || b.id.localeCompare(a.id));
+    return { activeId, currentHash, truncated: scanTruncated || candidates.size > MAX_PERSONA_HISTORY_VERSIONS, versions };
+  }
+  personaHistoryVersion(version) {
+    if (typeof version !== 'string' || !/^[a-f0-9]{24}$/u.test(version))
+      throw new ChannelError('PERSONA_VERSION_NOT_FOUND', '所选人设版本无效');
+    for (const directory of this.personaHistoryDirectories()) {
+      const file = path.join(directory, version + '.md');
+      let stat;
+      try { stat = fs.lstatSync(file); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 160_000)
+        throw new ChannelError('PERSONA_VERSION_INVALID', '所选人设版本文件无效');
+      let prompt;
+      try { prompt = new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(file)).replace(/^\uFEFF/u, ''); }
+      catch { throw new ChannelError('PERSONA_VERSION_INVALID', '所选人设版本不是有效 UTF-8'); }
+      // Re-check after selection; UI history metadata may be stale or the file may have changed.
+      if (createHash('sha256').update(prompt).digest('hex').slice(0, 24) !== version)
+        throw new ChannelError('PERSONA_VERSION_INVALID', '人设历史文件与版本编号不匹配，不能恢复');
+      return { id: version, savedAt: stat.mtimeMs, chars: Array.from(prompt).length, prompt };
+    }
+    throw new ChannelError('PERSONA_VERSION_NOT_FOUND', '该版本已不存在，请刷新历史列表');
   }
   _writePersonas(list, activeId) {
     const personas = validatePersonaList(list);

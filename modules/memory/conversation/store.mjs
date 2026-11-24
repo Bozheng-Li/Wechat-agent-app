@@ -1,6 +1,5 @@
 import { memoryText, needsClearerImage } from '../../../prompts/memory/context.mjs';
 export { memoryText } from '../../../prompts/memory/context.mjs';
-import { promptText } from "../../../prompts/loader.mjs";
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
@@ -11,7 +10,7 @@ import { ImageMemory } from "../images/store.mjs";
 import { defaultMemoryExpiry } from "../../../shared/memory-policy.mjs";
 import { summarizeMemory } from './compaction.mjs';
 import { describeMessageImage } from '../../../shared/message-content.mjs';
-import { assertConversationAuthorized } from '../../../shared/authorization.mjs';
+import { assertConversationAuthorized, conversationAuthorized } from '../../../shared/authorization.mjs';
 
 const clone = (value) => structuredClone(value);
 const indexSnapshot = (index) => {
@@ -104,7 +103,7 @@ export class ConversationMemory {
     return target;
   }
   remember(key, file, doc) {
-    this.documents.set(key, { file, stamp: fileStamp(file), doc });
+    this.documents.set(key, { file, stamp: fileStamp(file), doc: clone(doc) });
     return doc;
   }
   load(input, { incomingKey } = {}) {
@@ -115,8 +114,8 @@ export class ConversationMemory {
       cached = this.documents.get(selector.key);
     // A valid entry already holds the bytes that are on disk, so a repeated call
     // on the same message path costs one stat instead of a read and parse.
-    let doc =
-      cached && cached.file === file && cached.stamp === stamp ? clone(cached.doc) : read(file);
+    if (cached?.file === file && cached.stamp === stamp) return this.expire(clone(cached.doc), true);
+    let doc = read(file);
     if (doc) {
       if (
         doc.version !== 1 ||
@@ -135,8 +134,11 @@ export class ConversationMemory {
         doc.summaryExpiresAt = doc.summary ? this.expiry(this.now()) : null;
         doc.retentionVersion = 1;
         this.save(doc);
+        return this.expire(doc, true);
       }
-      return this.remember(selector.key, file, this.expire(doc, true));
+      const current = this.expire(doc, true);
+      // expire() already publishes its saved copy when it changes the document.
+      return current === doc ? this.remember(selector.key, file, doc) : current;
     }
     const history = this.store.history(selector.accountId, selector.chatType, selector.peerId, 1000).map((entry) => {
       if (!entry.attachments?.length && entry.mediaOnly && /图片|表情/u.test(entry.text)) {
@@ -266,8 +268,16 @@ export class ConversationMemory {
       Object.assign(this.index, before);
       throw error;
     }
-    for (const selector of Object.values(this.index.conversations))
-      if (memoryText(this.load(selector)).length >= this.windowChars(selector)) this.onPressure?.(selector);
+    for (const selector of Object.values(this.index.conversations)) {
+      if (!conversationAuthorized(this.store, selector)) continue;
+      try {
+        if (memoryText(this.load(selector)).length >= this.windowChars(selector)) this.onPressure?.(selector);
+      } catch (error) {
+        // The global setting has already committed. Per-room read failures are
+        // still visible and must not claim the configuration failed to save.
+        this.errors.set(selector.key, error instanceof ChannelError ? error.message : '会话记忆暂时无法读取，原文保留');
+      }
+    }
   }
   snapshot(input, beforeKey) {
     let doc = this.load(input);
@@ -318,7 +328,7 @@ export class ConversationMemory {
     };
   }
   list(accountId) {
-    return this.store.conversations(accountId).map((peer) => {
+    return this.store.conversations(accountId).filter(peer => peer.authorized).map((peer) => {
       const doc = this.load(peer);
       return {
         key: peer.key,
@@ -516,10 +526,17 @@ export class ConversationMemory {
       signal.throwIfAborted();
       const current = this.load(input);
       if (current.generation !== generation) throw new ChannelError('MEMORY_CHANGED', '记忆已被清空，已取消旧图像理解');
+      const imageArchive = this.images.load(input);
+      const deletedRequestId = imageRequest?.imageMemoryId || (imageRequest ? this.images.imageId(imageArchive, imageRequest.entry || batch[0].entry,
+        (imageRequest.entry || batch[0].entry).attachments?.find(item => item.resourceId === imageRequest.resourceId) || batch[0].attachment) : null);
       const descriptionUpdates = new Map();
       for (let index = 0; index < batch.length; index++) {
         const { entry, attachment } = batch[index],
           result = acquired[index];
+        if (imageRequest && deletedRequestId && imageArchive.deleted[deletedRequestId]) {
+          requestResult = { description: undefined, quality: 'unknown', error: '这张图片已删除或到期，未保存迟到的识别结果' };
+          continue;
+        }
         const description = descriptions[valid.findIndex((item) => item.i === index)];
         const failure =
           result.status === 'rejected' ? result.reason : requested(entry, attachment) ? modelError : undefined;

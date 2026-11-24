@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 const secret = /(?:^|[_-])(?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|cookie|password|passwd|secret|credential|private[_-]?key|aes[_-]?key|signature|signkey)(?:$|[_-])/i;
 const secretName = key => secret.test(key.replace(/([a-z])([A-Z])/g, '$1_$2')) || /^(?:key|token|sign|sig|auth|set-cookie)$/i.test(key);
 const digest = value => createHash('sha256').update(value).digest('hex');
+const assistantReasoningFields = new Set(['reasoning', 'reasoning_content', 'reasoningContent', 'thinking', 'thinking_content', 'thinkingContent']);
 
 function cleanText(text) {
   return text.replace(/data:[\w.+/-]+;base64,[A-Za-z0-9+/=\r\n]+/g, '[媒体数据已省略]')
@@ -63,6 +64,11 @@ export function tracePayload(value, { maxChars = 4 * 1024 * 1024, maxNodes = 500
       }
       const output = {};
       for (const [name, item] of Object.entries(input)) {
+        // Tool-loop requests must echo provider reasoning where required, but the
+        // diagnostics copy must not persist it as ordinary assistant metadata.
+        if (input.role === 'assistant' && assistantReasoningFields.has(name) && item != null) {
+          reasoningOmitted++; output[name] = '[推理内容已省略]'; continue;
+        }
         if (['signal', 'controller', 'agent', 'ctx', 'transport', 'channel'].includes(name)) continue;
         if (nodes <= 0 || remaining < 0) { limited = true; output.$omitted = '[内容超过单项记录上限]'; break; }
         output[name] = visit(item, name, depth + 1);

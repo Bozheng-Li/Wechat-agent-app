@@ -118,6 +118,19 @@ test('deletion or clearing during an on-demand read cannot save or reuse a late 
   assert(!f.channel.imageMemory.list(f.scope).items.some(item => item.description.includes('迟到')));
 });
 
+test('deleting the saved image during a vision call never commits the late note to conversation memory', async t => {
+  const f = fixture(t); f.receive('', [picture('pending')]); await f.channel.whenIdle();
+  const tool = f.tool(), imageId = catalog(tool)[0].imageId, saved = f.channel.imageMemory.list(f.scope).items[0];
+  assert.equal(f.channel.memory.load(f.scope).entries[0].attachments[0].imageMemoryId, saved.id);
+  const started = Promise.withResolvers(), gate = Promise.withResolvers();
+  f.runner.describeImage = async () => { started.resolve(); return gate.promise; };
+  const read = tool.execute({ imageId, question: '请核对这张图' }, { signal: signal() });
+  await started.promise; f.channel.imageMemory.remove(f.scope, [saved.id]); gate.resolve('LATE_VISUAL_NOTE');
+  const result = JSON.parse(await read);
+  assert.equal(result.ok, false);
+  assert(!JSON.stringify(f.channel.memory.load(f.scope).entries).includes('LATE_VISUAL_NOTE'));
+});
+
 test('failed requested reads preserve older descriptions and return failure instead of reporting the old text as freshly seen', async t => {
   const f = fixture(t); f.receive('', [picture('fail')]); await f.channel.whenIdle(); const tool = f.tool(), imageId = catalog(tool)[0].imageId;
   assert(JSON.parse(await tool.execute({ imageId, question: '时间？' }, { signal: signal() })).ok);

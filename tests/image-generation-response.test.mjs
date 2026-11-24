@@ -1,15 +1,15 @@
-﻿import test from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
 import { crc32, inspectAssetImage } from '../modules/media/image-format.mjs';
 import { decodeGeneratedImage } from '../modules/media/image-response.mjs';
-import { StateStore, ImageGenerationService, IMAGE_GENERATION_CREDENTIAL } from '../lib/testing.js';
+import { StateStore } from '../backend/storage/state-store.mjs';
+import { ImageGenerationService, imageGenerationCredential } from '../modules/media/image-generation.mjs';
+import { imageGenerationSettings } from '../shared/image-generation.mjs';
 
-const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 function png(width = 1, height = 1, level = 6) {
   const chunk = (kind, data) => {
     const name = Buffer.from(kind), length = Buffer.alloc(4), checksum = Buffer.alloc(4);
@@ -24,11 +24,12 @@ function png(width = 1, height = 1, level = 6) {
 function fixture(t, response) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-image-response-')), store = new StateStore(root), calls = [];
   const next = store.config.snapshot(store.data);
-  next.imageGeneration = { enabled: true, endpoint: 'https://image.invalid/v1', model: 'image-one', size: '2048x2048' };
+  next.imageGeneration = imageGenerationSettings({ enabled: true, endpoint: 'https://image.invalid/v1', model: 'image-one', size: '2048x2048' });
   store.config.commit(next);
   const f = { root, store, calls };
-  f.service = new ImageGenerationService({ credentials: { resolve: async reference => {
-    assert.equal(reference, IMAGE_GENERATION_CREDENTIAL); return { value: 'private-image-key' };
+  const reference = imageGenerationCredential(store.config.section('imageGeneration').providers[0]);
+  f.service = new ImageGenerationService({ credentials: { resolve: async name => {
+    assert.equal(name, reference); return { value: 'private-image-key' };
   } } }, store, { fetchImpl: async (url, options) => {
     calls.push({ url, options }); return typeof response === 'function' ? response(url, options) : Response.json(response);
   } });
@@ -59,6 +60,25 @@ for (const stage of ['request', 'response', 'download']) test(`image ${stage} tr
   assert.equal(f.calls.length, stage === 'download' ? 2 : 1);
 });
 
+test('cross-origin image URLs fail closed because DNS preflight cannot pin the network connection', async t => {
+  const f = fixture(t, (_target, options) => options.method === 'POST'
+    ? Response.json({ data: [{ url: 'https://127.0.0.1/private.png' }] })
+    : new Response(png()));
+  await assert.rejects(f.service.generate({ prompt: '检查跨源地址' }, signal()), error =>
+    error.code === 'IMAGE_GENERATION_RESPONSE' && /跨源图片地址/u.test(error.message));
+  assert.equal(f.calls.length, 1, 'no request is made to the model-provided cross-origin URL');
+  assert.equal(f.calls[0].options.headers.authorization, 'Bearer private-image-key');
+});
+
+test('same-origin image URLs still download without forwarding the API credential', async t => {
+  const bytes = png(), f = fixture(t, (_target, options) => options.method === 'POST'
+    ? Response.json({ data: [{ url: 'https://image.invalid/v1/generated.png' }] }) : new Response(bytes));
+  const result = await f.service.generate({ prompt: '检查同源图片' }, signal());
+  assert.deepEqual(result.bytes, bytes);
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls[1].options.headers, undefined);
+});
+
 test('base64 data URIs, MIME line breaks, omitted padding and URL-safe encoding retain exact API image bytes', async t => {
   let bytes = png();
   for (let width = 2; !bytes.toString('base64').endsWith('='); width++) bytes = png(width);
@@ -74,6 +94,20 @@ test('base64 data URIs, MIME line breaks, omitted padding and URL-safe encoding 
   assert.deepEqual((await f.service.generate({ prompt: '小狗图片' }, signal())).bytes, bytes);
   assert.equal(f.calls.length, 1, 'a data URI must not trigger a network download');
   assert.equal(f.service.catalog().providers[0].size, '2048x2048');
+});
+
+test('oversized image API responses do not wait for a non-cooperative stream cancellation hook', async t => {
+  let cancelled = false;
+  const f = fixture(t, () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array(48 * 1024 * 1024)); },
+    cancel() { cancelled = true; return new Promise(() => {}); },
+  })));
+  let timer;
+  const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('response cleanup waited for upstream cancellation')), 2000); timer.unref?.(); });
+  try {
+    await assert.rejects(Promise.race([f.service.generate({ prompt: '有限测试' }, signal()), deadline]), { code: 'IMAGE_GENERATION_RESPONSE' });
+  } finally { clearTimeout(timer); }
+  assert.equal(cancelled, true);
 });
 
 test('malformed encoding is rejected without returning payloads or retrying', async t => {

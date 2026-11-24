@@ -8,7 +8,7 @@ export const FILE_CHUNK_BYTES = 50_000;
 const routes: Record<number, string> = { 220: 'uploadappattach', 222: 'sendappmsg' };
 export interface FileUpload { clientId: string; from: string; total: number; md5: string; baseRequest: Buffer }
 export interface FileMessage extends FileUpload { to: string; name: string; mediaId: string; time: number }
-const fail = (message: string): never => { throw new BridgeError('ERR_FILE_PROTOCOL', message); };
+function fail(message: string): never { throw new BridgeError('ERR_FILE_PROTOCOL', message); }
 const xml = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[char]!);
 
 export function fileUploadRequest(upload: FileUpload, start: number, chunk: Buffer): Buffer {

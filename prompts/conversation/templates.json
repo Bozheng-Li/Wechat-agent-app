@@ -1,7 +1,6 @@
 {
   "channel-question-1": "管理员恢复：",
   "channel-question-2": "定时任务：",
-  "incoming-text-1": "请根据当前群聊内容，自然接上正在讨论的话题，给出一次简短回应。",
   "incoming-question-2": "自然陪聊：累计 {{0}} 条新消息，判断是否接话",
   "incoming-question-3": "自然陪聊：到达时间，判断是否开话题",
   "reply-text-1": "大家",

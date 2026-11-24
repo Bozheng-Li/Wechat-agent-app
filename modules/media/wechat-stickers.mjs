@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { inspectAssetImage } from './image-format.mjs';
 import { prepareStickerImage } from './sticker-image.mjs';
 import { MEDIA_LIBRARY_LIMITS } from './limits.mjs';
@@ -55,6 +55,7 @@ export function saveWechatSticker(library, accountId, input) {
   const packId = previous && ![WECHAT_FAVORITES, CHAT_STICKERS].includes(previous.packId) ? previous.packId : isFavorite ? WECHAT_FAVORITES : CHAT_STICKERS;
   const asset = {
     ...previous,
+    instanceId: previous?.instanceId ?? randomUUID(),
     id: previous?.id || id, name: previous?.name || (source === 'favorite' ? '收藏表情 ' : '聊天表情 ') + String(input.ordinal || record.assets.length + 1).padStart(3, '0'),
     description: previous?.description || '', usage: previous?.usage || '', tags: previous?.tags || [], kind: previous?.kind || 'sticker', enabled: previous?.enabled ?? true,
     packId, ...fileInfo, ...(nativeSticker ? { nativeSticker } : {}), source: previous?.source || source,
@@ -66,7 +67,7 @@ export function saveWechatSticker(library, accountId, input) {
     createdAt: previous?.createdAt || library.now(), updatedAt: library.now(), revision: (previous?.revision || 0) + 1,
     descriptionError: previous?.descriptionError || null,
   };
-  if (previous && previous.bytes === asset.bytes && previous.contentSha256 === asset.contentSha256 && previous.nativeSticker?.md5 === asset.nativeSticker?.md5 && previous.nativeSticker?.favorite === asset.nativeSticker?.favorite && !!previous.sourceMessage === !!asset.sourceMessage)
+  if (previous && previous.bytes === asset.bytes && previous.contentSha256 === asset.contentSha256 && previous.previewQuality === asset.previewQuality && previous.nativeSticker?.md5 === asset.nativeSticker?.md5 && previous.nativeSticker?.favorite === asset.nativeSticker?.favorite && !!previous.sourceMessage === !!asset.sourceMessage)
     return { asset: structuredClone(previous), duplicate: true };
   const totalBytes = record.assets.reduce((sum, item) => sum + item.bytes, 0) - (previous?.bytes || 0) + asset.bytes;
   if (totalBytes > MEDIA_LIBRARY_LIMITS.accountBytes || !previous && record.assets.length >= MEDIA_LIBRARY_LIMITS.accountAssets)
@@ -87,6 +88,12 @@ export function saveWechatSticker(library, accountId, input) {
       if (index >= 0) next.assets[index] = asset; else next.assets.push(asset);
     });
   } catch (failure) { if (created) { try { fs.unlinkSync(created); } catch {} } throw failure; }
+  if (previous?.bytes) {
+    const oldFile = library.file(accountId, previous);
+    if (oldFile !== library.file(accountId, asset) && !library.account(accountId).assets.some(item => library.file(accountId, item) === oldFile)) {
+      try { library.assertLocal(oldFile); fs.unlinkSync(oldFile); } catch { /* The new asset is already committed. */ }
+    }
+  }
   return { asset: structuredClone(asset), imported: !previous, updated: !!previous };
 }
 

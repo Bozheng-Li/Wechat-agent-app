@@ -47,6 +47,28 @@ test('cleanup rejects a changed selection before deleting any row and protects a
   assert.equal(protectedRows.count, 0); assert.equal(protectedRows.protectedCount, 2);
 });
 
+test('publishing cleanup rolls back image metadata on save failure and unlinks only after same-token retry commits', async t => {
+  const f = fixture(t), draft = await f.add('image draft'), row = f.manager.data.runs[draft.id];
+  f.manager.activeAccount = null;
+  const relative = 'storage/moments/publishing-media/' + row.id + '.png';
+  const file = path.join(f.root, relative);
+  fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, 'synthetic publishing image');
+  row.image = { path: relative, sha256: hash('synthetic publishing image') };
+  f.manager.save();
+  const originalImage = structuredClone(row.image), originalState = row.state, originalText = row.text, originalJson = JSON.stringify(row);
+  const save = f.manager.save.bind(f.manager); let failed = true;
+  f.manager.save = () => { if (failed) { failed = false; throw Object.assign(Error('synthetic persistence failure'), { code: 'STATE_WRITE_FAILED' }); } return save(); };
+  const preview = f.cleanup.preview(accountId, { kind: 'moments.publishing', ids: [row.id] });
+  assert.throws(() => f.cleanup.remove(accountId, preview), { code: 'STATE_WRITE_FAILED' });
+  assert.equal(f.manager.data.runs[row.id], row); assert.deepEqual(row.image, originalImage);
+  assert.equal(JSON.stringify(row), originalJson);
+  assert.equal(f.cleanup.preview(accountId, { kind: 'moments.publishing', ids: [row.id] }).count, 1);
+  assert.deepEqual(f.cleanup.remove(accountId, preview), { deleted: 1 });
+  assert.equal(f.manager.data.runs[row.id], row); assert.equal(row.state, 'discarded');
+  assert.equal(row.image, undefined); assert.equal(fs.existsSync(file), false);
+  assert.equal(f.cleanup.remove(accountId, preview).deleted, 1);
+});
+
 test('published cleanup retains dedup evidence and removes only the publishing copy of an image', async t => {
   const f = fixture(t), draft = await f.add('published'), row = f.manager.data.runs[draft.id];
   Object.assign(row, { state: 'published', origin: 'schedule', postId: '123', publishedAt: f.channel.now(), delivery: 'server-ack' });

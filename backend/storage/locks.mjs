@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { sameDirectory } from './paths.mjs';
 import { ChannelError } from "../../shared/contracts.mjs";
 
 // A freshly created lock file is empty for a moment before its JSON body lands.
@@ -139,35 +140,74 @@ export function alive(pid) {
 }
 
 export function acquireLock(root) {
+  root = path.resolve(root);
   fs.mkdirSync(root, { recursive: true });
-  const file = path.join(root, 'owner.lock');
-  const token = randomUUID();
-  const write = (workerPid) =>
-    fs.writeFileSync(file, JSON.stringify({ pid: process.pid, workerPid, token }), { mode: 0o600 });
-  for (let attempt = 0; attempt < 2; attempt++) {
+  let identity = fs.lstatSync(root);
+  if (!identity.isDirectory() || identity.isSymbolicLink())
+    throw new ChannelError('OWNER_BUSY', '数据目录被重定向或替换，未取得实例锁');
+  const sameRoot = () => {
     try {
-      const fd = fs.openSync(file, 'wx', 0o600);
-      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token }));
-      fs.closeSync(fd);
+      const current = fs.lstatSync(root);
+      return current.isDirectory() && !current.isSymbolicLink() && current.dev === identity.dev && current.ino === identity.ino;
+    } catch { return false; }
+  };
+  const assertRoot = () => {
+    if (!sameRoot()) throw new ChannelError('OWNER_BUSY', '实例锁对应的数据目录已被替换，未继续操作');
+  };
+  let file = path.join(root, 'owner.lock');
+  const token = randomUUID();
+  const write = (workerPid) => {
+    assertRoot();
+    let handle;
+    try {
+      handle = fs.openSync(file, 'r+');
+      assertRoot();
+      fs.ftruncateSync(handle, 0);
+      fs.writeFileSync(handle, JSON.stringify({ pid: process.pid, workerPid, token }));
+    } finally { if (handle !== undefined) fs.closeSync(handle); }
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let handle;
+    try {
+      assertRoot();
+      handle = fs.openSync(file, 'wx', 0o600);
+      assertRoot();
+      fs.writeFileSync(handle, JSON.stringify({ pid: process.pid, token }));
+      fs.closeSync(handle); handle = undefined;
       return {
-        worker(pid) {
-          write(pid);
+        prepareRetarget(stagingRoot) {
+          assertRoot();
+          const directory = path.resolve(stagingRoot), staged = fs.lstatSync(directory);
+          if (!sameDirectory(path.dirname(directory), path.dirname(root)) || !staged.isDirectory() || staged.isSymbolicLink())
+            throw new ChannelError('OWNER_BUSY', '暂存数据目录无效');
+          const stagedFile = path.join(directory, 'owner.lock');
+          fs.writeFileSync(stagedFile, JSON.stringify({ pid: process.pid, token }), { flag: 'wx', mode: 0o600 });
+          return { identity: staged, file: stagedFile, root: directory };
         },
+        retarget(nextRoot, prepared) {
+          const directory = path.resolve(nextRoot);
+          let current;
+          try { current = fs.lstatSync(directory); } catch { throw new ChannelError('OWNER_BUSY', '实例锁目录在发布期间已变化'); }
+          if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== prepared.identity.dev || current.ino !== prepared.identity.ino)
+            throw new ChannelError('OWNER_BUSY', '实例锁目录在发布期间已变化');
+          const nextFile = path.join(directory, 'owner.lock');
+          if (owner(nextFile, 1)?.token !== token) throw new ChannelError('OWNER_BUSY', '实例锁令牌在发布期间已变化');
+          root = directory; file = nextFile; identity = current;
+          assertRoot();
+        },
+        worker(pid) { write(pid); },
         release() {
+          if (!sameRoot()) return;
           let holder;
-          try {
-            holder = owner(file, 1);
-          } catch {
-            return;
-          }
+          try { holder = owner(file, 1); } catch { return; }
           if (holder !== undefined && holder.token !== token) return;
-          try {
-            unlinkQuietly(file);
-          } catch {}
+          try { unlinkQuietly(file); } catch {}
         },
       };
     } catch (error) {
+      if (handle !== undefined) { try { fs.closeSync(handle); } catch {} }
       if (error.code !== 'EEXIST') throw error;
+      assertRoot();
       const holder = owner(file);
       if (!holder) {
         if (reapUnreadable(file)) continue;
@@ -175,11 +215,8 @@ export function acquireLock(root) {
       }
       if (alive(holder.pid) || alive(holder.workerPid))
         throw new ChannelError('OWNER_BUSY', '另一个应用实例正在使用此数据目录；请先退出该实例');
-      try {
-        unlinkQuietly(file);
-      } catch {
-        throw new ChannelError('OWNER_BUSY', '微信助手正在重载，请稍后重试');
-      }
+      try { unlinkQuietly(file); }
+      catch { throw new ChannelError('OWNER_BUSY', '微信助手正在重载，请稍后重试'); }
     }
   }
   throw new ChannelError('OWNER_BUSY', '微信助手正在重载，请稍后重试');

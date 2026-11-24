@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { readMomentsWithMemory } from './read.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { ChannelError } from '../../shared/contracts.mjs';
+import { ChannelError, publishScopeOf } from '../../shared/contracts.mjs';
 import { validateAudienceSelection } from '../../shared/moments-audience.mjs';
 import { matchingMomentPublication } from '../../shared/moments-publication.mjs';
 import { momentsId } from '../../shared/moments.mjs';
@@ -70,15 +70,25 @@ export async function recoverOwnerPublication(channel, query, accountId, request
   if (!publication && !query.images?.length && query.text?.trim()) {
     for (const post of Object.values(channel.momentsAutomation?.data.posts ?? {})) if (matches(post)) candidates.set(post.id, post);
     let cursor;
-    for (let page = 0; page < 5 && !candidates.size && typeof channel.transport.readMoments === 'function'; page++) {
-      check();
-      const response = await readMomentsWithMemory(channel, { accountId, scopeKey: 'moments-reconcile:' + record.clientId,
-        query: { action: 'timeline', limit: 20, ...(cursor ? { cursor } : {}) } }, signal, check);
-      check();
-      if (response?.accountId !== accountId) fail('微信核对结果来自其他账号');
-      for (const post of response.items ?? []) if (matches(post)) candidates.set(post.id, post);
-      cursor = response.nextCursor;
-      if (!cursor || !response.items?.length || response.items.every(post => post.createdAt * 1000 < start)) break;
+    if (typeof channel.transport.readMoments === 'function') {
+      const cursors = new Set();
+      let covered = false;
+      for (let page = 0; page < 5 && candidates.size < 2; page++) {
+        check();
+        const response = await readMomentsWithMemory(channel, { accountId, scopeKey: 'moments-reconcile:' + record.clientId,
+          query: { action: 'timeline', limit: 20, ...(cursor ? { cursor } : {}) } }, signal, check);
+        check();
+        if (response.accountId !== accountId || response.action !== 'timeline') fail('微信核对结果来自其他账号或读取范围');
+        for (const post of response.items) if (matches(post)) candidates.set(post.id, post);
+        cursor = response.nextCursor;
+        if (cursor == null || response.items.length && response.items.every(post => post.createdAt * 1000 < start)) {
+          covered = true;
+          break;
+        }
+        if (typeof cursor !== 'string' || !cursor || cursors.has(cursor)) break;
+        cursors.add(cursor);
+      }
+      if (!covered && candidates.size < 2) return { kind: 'unknown', message: '未读完原发布的时间范围，暂不能确认对应动态。' };
     }
   }
   if (candidates.size !== 1) return { kind: 'unknown', message: candidates.size
@@ -91,6 +101,7 @@ export async function recoverOwnerPublication(channel, query, accountId, request
     atomicBytes(file, Buffer.from(JSON.stringify({ ...record, ...update }, null, 2) + '\n'));
   };
   const deleted = confirmedDeletion(channel, accountId, post.id, record.createdAt, validateReceipt);
+  const confirmedIdentity = !!publication || typeof channel.transport.readMoments === 'function';
   if (deleted) {
     const result = { kind: 'deleted', postId: post.id, createdAt: post.createdAt, deletion: deleted,
       audienceConfirmed: false, message: '已核对到这条动态的微信删除回执；当时的屏蔽范围未确认。' };
@@ -110,24 +121,26 @@ export async function recoverOwnerPublication(channel, query, accountId, request
   }
   check();
   if (current?.accountId !== accountId || current.postId !== post.id) fail('发布核对返回了其他账号或动态');
-  if (current.deleted === true) {
+  if (current.deleted === true && confirmedIdentity) {
     const result = { kind: 'deleted', postId: post.id, createdAt: post.createdAt, audienceConfirmed: false,
       deletion: { postId: post.id, confirmedAt: channel.now(), delivery: 'verified-existing', source: 'wechat-sns-live' },
       message: '微信已确认这条动态删除；当时的屏蔽范围未确认。' };
     save({ reconciliation: { ...result, checkedAt: channel.now() } }); return result;
   }
-  if (!current.contentAvailable || !matches({ ...current, id: current.postId }))
+  if (!confirmedIdentity || !current.contentAvailable || !matches({ ...current, id: current.postId }))
     return { kind: 'unknown', message: '微信返回的内容或发布时间与原发布记录不符，未错误关联。' };
   const selection = validateAudienceSelection(query);
   // An old label's present-day members cannot prove its members at publication.
   const expected = publication?.submittedBlockedUserIds ?? (!selection.blockedLabelIds.length ? selection.blockedUserIds : null);
-  if (!expected || expected.length && (!current.audienceComplete || expected.some(id => !current.blockedUserIds?.includes(id)))) {
+  const blockedUsers = current.blockedUserIds;
+  if (!expected || expected.length && (current.audienceComplete !== true || !Array.isArray(blockedUsers) || expected.some(id => !blockedUsers.includes(id)))) {
     const result = { kind: 'published-unverified', postId: post.id, createdAt: current.createdAt,
       message: expected ? '已找到发布的动态，但微信尚未确认全部指定屏蔽对象。' : '已找到发布的动态；旧记录未保存当时的标签成员，屏蔽范围仍无法核实。' };
     save({ reconciliation: { ...result, checkedAt: channel.now() } }); return result;
   }
-  if (!publication?.authorizedAudienceUserIds || !current.audienceComplete ||
-      publication.authorizedAudienceUserIds.some(id => !personAuthorized(channel.store, accountId, id))) {
+  const requiresAuthorization = publishScopeOf(channel.store.settings(accountId)) === 'authorized' || publication?.authorizedAudienceUserIds !== undefined;
+  if (requiresAuthorization && (!publication?.authorizedAudienceUserIds || current.audienceComplete !== true || !Array.isArray(blockedUsers) ||
+      publication.authorizedAudienceUserIds.some(id => !personAuthorized(channel.store, accountId, id)))) {
     const result = { kind: 'published-unverified', postId: post.id, createdAt: current.createdAt,
       message: '已找到发布的动态，但原记录缺少当时的授权范围或授权已变化，尚不能确认仅授权好友可见。' };
     save({ reconciliation: { ...result, checkedAt: channel.now() } }); return result;
@@ -135,9 +148,10 @@ export async function recoverOwnerPublication(channel, query, accountId, request
   const receipt = { accountId, action: 'publish', postId: post.id, createdAt: current.createdAt, text: current.text, imageCount: current.imageCount,
     delivery: 'verified-existing', readbackConfirmed: true, audienceConfirmed: true, audienceSource: 'wechat-sns-live',
     audienceFetchedAt: new Date(channel.now()).toISOString(), audienceSelection: selection, blockedLabelIds: selection.blockedLabelIds,
-    submittedBlockedUserIds: expected, blockedUserIds: current.blockedUserIds ?? [], authorizationConfirmed: true,
-    authorizedAudienceUserIds: publication.authorizedAudienceUserIds.filter(id => !current.blockedUserIds.includes(id)),
-    authorizationExcludedCount: publication.authorizationExcludedCount };
+    submittedBlockedUserIds: expected, blockedUserIds: blockedUsers ?? [],
+    ...(requiresAuthorization ? { authorizationConfirmed: true,
+      authorizedAudienceUserIds: publication.authorizedAudienceUserIds.filter(id => !blockedUsers.includes(id)),
+      authorizationExcludedCount: publication.authorizationExcludedCount } : {}) };
   validateReceipt(receipt, query, accountId);
   save({ state: 'succeeded', result: receipt, reconciledAt: channel.now(), reconciliation: { kind: 'published', checkedAt: channel.now() } });
   return { kind: 'published', receipt, message: '已从微信核对这条动态及指定屏蔽对象。' };
