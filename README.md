@@ -9,7 +9,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20%C2%B7%20x64-243a32?style=flat-square" alt="Windows 10 / 11 x64" />
-  <img src="https://img.shields.io/badge/version-0.1.7--preview.12-12785a?style=flat-square" alt="0.1.7-preview.12" />
+  <img src="https://img.shields.io/badge/version-0.1.7--preview.13-12785a?style=flat-square" alt="0.1.7-preview.13" />
   <img src="https://img.shields.io/badge/数据-只存在本机-4b6a5a?style=flat-square" alt="数据只存在本机" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-5b6470?style=flat-square" alt="AGPL-3.0-or-later" /></a>
 </p>

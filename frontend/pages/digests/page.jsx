@@ -7,7 +7,7 @@ import { PageHead } from '../../components/page-ui.jsx';
 import { useWorkbench } from "../../hooks/use-workbench.mjs";
 import { ScheduleCountdown } from '../../components/schedule-countdown.jsx';
 
-export function DigestsPage({ rpc, status }) {
+export function DigestsPage({ rpc, status, onNavigate }) {
   const state = useWorkbench(rpc, status.account?.id, 'digest.list', '', 5000),
     groups = (status.conversations || []).filter((peer) => peer.authorized && peer.chatType === 'group');
   const [peerId, setPeerId] = useState(groups[0]?.peerId || ''),
@@ -195,6 +195,7 @@ export function DigestsPage({ rpc, status }) {
                           {['pending', 'running', 'paused'].includes(todo.reminder?.state) && <ScheduleCountdown
                             at={todo.reminder.nextRunAt ?? todo.reminder.at} running={todo.reminder.state === 'running'}
                             paused={todo.reminder.state === 'paused'} status={status} action="提醒" />}
+                          {onNavigate && <Button quiet icon="link" className="wa-chain-link" onClick={() => onNavigate('tasks', 'digests')}>查看定时任务</Button>}
                         </p>
                       )}
                       {reminder === todo.id && (

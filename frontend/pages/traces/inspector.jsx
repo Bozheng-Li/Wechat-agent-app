@@ -1,11 +1,11 @@
 import { useEffect, useRef } from 'react';
-import { TRACE_KINDS, TRACE_STATES, traceDuration } from '../../../shared/execution-traces.mjs';
+import { TRACE_KINDS, TRACE_STATES, traceDuration, traceTypeLabel } from '../../../shared/execution-traces.mjs';
 import { Glyph } from '../../components/glyph.jsx';
 import { TracePayload } from './payload.jsx';
 import { graphIcons } from './graph-node.jsx';
 
 const time = value => Number.isFinite(value) ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '未记录';
-export function TraceInspector({ rpc, accountId, traceId, step, steps, onSelect, onClose }) {
+export function TraceInspector({ rpc, accountId, traceId, step, steps, onSelect, onJumpStep, onClose }) {
   const heading = useRef(null);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [step.id]);
   const payload = (reference, inline, title) => <TracePayload rpc={rpc} accountId={accountId} traceId={traceId} reference={reference} inline={inline} title={title} />;
@@ -18,10 +18,21 @@ export function TraceInspector({ rpc, accountId, traceId, step, steps, onSelect,
       <div className="wa-trace-inspector-meta"><span className="wa-trace-badge" data-state={step.state}>{TRACE_STATES[step.state] || step.state}</span>
         <span>耗时 {traceDuration(step.elapsedMs ?? (step.state === 'running' ? Date.now() - step.startedAt : null))}</span>
         <span>{time(step.startedAt)} 开始</span>{step.finishedAt && <span>{time(step.finishedAt)} 结束</span>}</div>
-      {parent && <p className="wa-trace-note">来源步骤：{parent.title}（{parent.seq}）</p>}
+      {parent && (onJumpStep
+        ? <button type="button" className="wa-trace-text-button wa-trace-parent-jump" onClick={() => onJumpStep(parent.id)}>
+            <Glyph name="back" size={11} /><span>来源步骤：{parent.title}（#{parent.seq}）</span>
+          </button>
+        : <p className="wa-trace-note">来源步骤：{parent.title}（{parent.seq}）</p>)}
       {step.kind === 'model' && <p className="wa-trace-note">{step.metadata?.provider} / {step.metadata?.model}<br />输入文本 {step.metadata?.totalTextChars ?? '未记录'} 字符 · 可用工具 {step.metadata?.toolsCount ?? '未记录'} 个</p>}
       {step.metadata?.usage && <details className="wa-trace-usage"><summary>模型用量</summary><pre>{JSON.stringify(step.metadata.usage, null, 2)}</pre></details>}
-      {step.metadata?.traceId && <button type="button" className="wa-trace-text-button" onClick={() => onSelect(step.metadata.traceId)}>查看关联任务：{step.metadata.title || step.metadata.traceId}</button>}
+      {step.metadata?.traceId && <button type="button" className="wa-trace-chain-jump" onClick={() => onSelect(step.metadata.traceId, { direction: 'child', title: step.metadata.title, type: step.metadata.type })}>
+        <span className="wa-trace-chain-jump-icon"><Glyph name="link" size={14} /></span>
+        <span className="wa-trace-chain-jump-copy">
+          <small>{step.metadata.type ? traceTypeLabel(step.metadata.type) + ' · ' : ''}下游关联任务</small>
+          <strong>{step.metadata.title || step.metadata.traceId}</strong>
+        </span>
+        <Glyph name="arrow" size={14} className="wa-trace-chain-jump-arrow" />
+      </button>}
       {payload(step.input, step.inputValue, step.kind === 'tool' ? '调用参数' : '输入详情')}
       {payload(step.output, step.outputValue, '返回结果')}{payload(step.error, undefined, '错误详情')}
       {!step.input && !step.output && !step.outputValue && !step.error && <p className="wa-trace-note">此步骤只记录了状态与时间。</p>}

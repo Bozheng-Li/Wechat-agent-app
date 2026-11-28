@@ -81,8 +81,8 @@ export function ConversationSettings({
           <div className="wa-subsection wa-conversation-persona-link" data-testid="conversation-global-persona">
             <div><h2>全局助手</h2>
             <p className="wa-help">{status.persona?.name || '微信助手'} · 名字、唤醒词和设定由所有会话共用。</p></div>
-            <Button quiet data-testid="edit-global-persona" onClick={() => onNavigate('persona', 'conversation')}>
-              编辑全局助手设定<Glyph name="arrow" className="wa-icon-small" />
+            <Button quiet icon="link" className="wa-chain-link" data-testid="edit-global-persona" onClick={() => onNavigate('persona', 'conversation')}>
+              <span>编辑全局助手设定</span><Glyph name="arrow" className="wa-chain-arrow" />
             </Button>
           </div>
           {group ? (
@@ -268,8 +268,8 @@ export function ConversationSettings({
                 onChange={(event) => onChange({ ...draft, memoryWindowChars: event.target.value })}
               />
             </Field>
-            <Button quiet onClick={() => onNavigate('memory', 'conversation')}>
-              查看这个会话的记忆
+            <Button quiet icon="link" className="wa-chain-link" onClick={() => onNavigate('memory', 'conversation')}>
+              <span>查看这个会话的记忆</span><Glyph name="arrow" className="wa-chain-arrow" />
             </Button>
           </div>
           <div className="wa-subsection">
@@ -285,16 +285,16 @@ export function ConversationSettings({
               <span>允许在聊天中安排提醒和定时任务</span>
             </label>
             <p className="wa-help">例如“小胖，一分钟后提醒我吃饭”。任务绑定当前会话和创建者，并在定时任务页显示。</p>
-            <Button quiet onClick={() => onNavigate('tasks', 'conversation')}>
-              查看或添加定时任务
+            <Button quiet icon="link" className="wa-chain-link" onClick={() => onNavigate('tasks', 'conversation')}>
+              <span>查看或添加定时任务</span><Glyph name="arrow" className="wa-chain-arrow" />
             </Button>
           </div>
           <details className="wa-subsection">
             <summary>记录保存位置</summary>
             <p className="wa-help">会话记录由全局工作目录统一管理，按账号和会话分别保存。</p>
             <div className="wa-path-value">{peer.recordsPath || '正在读取保存位置'}</div>
-            <Button quiet onClick={() => onNavigate('storage', 'conversation')}>
-              查看全局工作目录
+            <Button quiet icon="link" className="wa-chain-link" onClick={() => onNavigate('storage', 'conversation')}>
+              <span>查看全局工作目录</span><Glyph name="arrow" className="wa-chain-arrow" />
             </Button>
           </details>
           <FormActions

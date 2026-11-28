@@ -11,7 +11,7 @@ import { PageHead } from '../../components/page-ui.jsx';
 import { Glyph } from '../../components/glyph.jsx';
 import { ScheduleCountdown } from '../../components/schedule-countdown.jsx';
 
-export function TasksPage({ rpc, status, rows, initialPeer }) {
+export function TasksPage({ rpc, status, rows, initialPeer, onNavigate }) {
   const peers = rows.filter((peer) => peer.authorized),
     accountId = status.account?.id;
   const [selected, setSelected] = useState(() => (initialPeer?.authorized ? initialPeer : peers[0] || null)),
@@ -142,6 +142,9 @@ export function TasksPage({ rpc, status, rows, initialPeer }) {
   return (
     <>
       <PageHead icon="clock" title="定时任务" description="安排提醒与 Agent 任务，查看执行结果。">
+        {onNavigate && <Button quiet icon="link" className="wa-chain-link" onClick={() => onNavigate('traces', 'tasks')}>
+          <span>执行轨迹</span><Glyph name="arrow" className="wa-chain-arrow" />
+        </Button>}
         {accountId && (
           <Button
             primary

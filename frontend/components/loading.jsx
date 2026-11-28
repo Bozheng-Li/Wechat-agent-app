@@ -6,15 +6,15 @@ import { busyStore } from '../busy.mjs';
 const css = `
 .wa-topbar{position:fixed;left:0;right:0;top:0;height:2px;z-index:60;opacity:0;transition:opacity .25s ease;pointer-events:none;overflow:hidden}
 .wa-topbar[data-active="true"]{opacity:1}
-.wa-topbar-fill{height:100%;width:34%;border-radius:0 2px 2px 0;background:linear-gradient(90deg,rgba(47,208,122,.15),#17b169);animation:wa-topbar-slide 1.1s ease-in-out infinite}
+.wa-topbar-fill{height:100%;width:34%;border-radius:0 2px 2px 0;background:linear-gradient(90deg,rgba(51,207,137,.15),#127a56);animation:wa-topbar-slide 1.1s ease-in-out infinite}
 @keyframes wa-topbar-slide{0%{transform:translateX(-100%)}100%{transform:translateX(320%)}}
 .wa-loading{display:flex;flex-direction:column;gap:10px;padding:8px 0}
-.wa-loading-head{display:flex;align-items:center;gap:8px;font-size:13px;color:#5b6a63}
-.wa-loading-spinner{width:13px;height:13px;border-radius:50%;border:2px solid #cfdcd5;border-top-color:#17b169;animation:wa-spin .8s linear infinite}
-.wa-loading-track{height:3px;border-radius:999px;background:#e3eae6;overflow:hidden}
-.wa-loading-fill{height:100%;width:38%;border-radius:999px;background:linear-gradient(90deg,#2fd07a,#17b169);animation:wa-loading-slide 1.3s ease-in-out infinite}
+.wa-loading-head{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--wa-muted,#5c6560)}
+.wa-loading-spinner{width:13px;height:13px;border-radius:50%;border:2px solid var(--wa-border,#dce2de);border-top-color:var(--wa-accent,#127a56);animation:wa-spin .8s linear infinite}
+.wa-loading-track{height:3px;border-radius:999px;background:var(--wa-border-soft,#e9edea);overflow:hidden}
+.wa-loading-fill{height:100%;width:38%;border-radius:999px;background:linear-gradient(90deg,#33cf89,#127a56);animation:wa-loading-slide 1.3s ease-in-out infinite}
 .wa-loading-skeleton{display:flex;flex-direction:column;gap:8px;margin-top:2px}
-.wa-loading-skeleton i{display:block;height:11px;border-radius:6px;background:linear-gradient(90deg,#eef2f0 25%,#e1e9e3 37%,#eef2f0 63%);background-size:400% 100%;animation:wa-shimmer 1.5s ease infinite}
+.wa-loading-skeleton i{display:block;height:11px;border-radius:6px;background:linear-gradient(90deg,var(--wa-subtle,#f2f5f3) 25%,var(--wa-hover,#eaf0ec) 37%,var(--wa-subtle,#f2f5f3) 63%);background-size:400% 100%;animation:wa-shimmer 1.5s ease infinite}
 .wa-loading-skeleton i:nth-child(2){width:86%}
 .wa-loading-skeleton i:nth-child(3){width:62%}
 @keyframes wa-spin{to{transform:rotate(360deg)}}

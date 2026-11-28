@@ -28,11 +28,13 @@ npm start
 按顺序执行：
 
 ```powershell
+npm run typecheck
+npm run test:python
 npm test
-npm run test:desktop
+npm run test:desktop # 需要完整的内置 Python 和许可的微信运行组件
 ```
 
-业务测试默认并发为 1。桌面验收使用真实 Electron 页面，验证模型设置、密钥加密、重启持久化、单实例、离线后台检查和布局。默认测试使用临时数据及模拟模型、微信传输，不登录真实微信，也不调用付费模型。
+`typecheck` 对第一方 TypeScript 后端文件运行严格、无输出的静态检查。`test:python` 只运行离线原生登录协议边界测试，使用合成数据，不启动微信。默认测试使用临时数据及模拟模型、微信传输，不登录真实微信，也不调用付费模型；图像转换回归需要 Pillow（CI 会安装固定版本）。Windows GitHub Actions 自动执行类型检查、Python 离线测试，以及默认构建和回归套件。完整 Electron 桌面验收需要未纳入源码仓库的微信 3.9 运行组件和内置 Python，因此由具备这些本地资源的发布环境单独运行。
 
 本机已有插件模型配置时，可额外运行以下隔离验收：
 
@@ -43,6 +45,20 @@ npm run test:live -- --from-plugin
 这会真实调用配置的模型、搜索与生图 API，可能产生费用。脚本只读取插件的服务配置和密钥，测试资料写入忽略的临时目录；微信消息、联系人、朋友圈和回执均为模拟数据。报告输出到 `artifacts/live-chain-report.json`。此辅助验收不属于独立 App 的运行依赖。
 
 本版本验收范围见 [validation.md](validation.md)。
+
+完整包数据迁移验收只应针对已经构建的隔离应用目录运行，不要指向在线用户数据；脚本仅生成合成资料并在临时数据目录验证迁移与重启：
+
+```powershell
+npm run test:package-data -- --app-dir="C:\path\to\win-unpacked\resources\app"
+```
+
+存储性能基线可用固定规模的合成目录采样，输出中位数与 P95，仅供同机前后对比，不作为通过门槛：
+
+```powershell
+npm run benchmark
+```
+
+这两项都不是默认 `npm test` 的一部分。
 
 ## 构建安装包
 

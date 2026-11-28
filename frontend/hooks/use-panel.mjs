@@ -11,7 +11,8 @@ export function usePanel(connection) {
   const motion = useVisualMotion();
   const [status, setStatus] = useState(null),
     [page, setPage] = useState('overview'),
-    [returnPages, setReturnPages] = useState({});
+    [returnPages, setReturnPages] = useState({}),
+    [navChain, setNavChain] = useState([]);
   const [memoryTab, setMemoryTab] = useState('conversation');
   const [automationTarget, setAutomationTarget] = useState({});
   const [error, setError] = useState(''),
@@ -92,6 +93,7 @@ export function usePanel(connection) {
       detailRef.current = null;
       next.conversation = null;
       setNotice(null);
+      setNavChain([]);
       setPage((current) => (current === 'conversation' ? 'authorization' : current));
     } else if (detailRef.current) {
       const before = previous?.conversations?.find((item) => conversationKey(item) === detailRef.current);
@@ -186,7 +188,16 @@ export function usePanel(connection) {
       next = 'memory';
       setMemoryTab('review');
     }
-    if (from) setReturnPages((current) => ({ ...current, [next]: from }));
+    if (from) {
+      setReturnPages((current) => ({ ...current, [next]: from }));
+      setNavChain((current) => {
+        const idx = current.findIndex((item) => item === next);
+        if (idx >= 0) return current.slice(0, idx);
+        return current[current.length - 1] === from ? current : [...current, from];
+      });
+    } else {
+      setNavChain([]);
+    }
     setPage(next);
   };
   const restoreDefaultPersona = () => {
@@ -197,8 +208,18 @@ export function usePanel(connection) {
       personaMode: previous.personaMode })));
   };
   const backPage = returnPages[page] || 'settings',
-    back = () => setPage(backPage),
+    back = () => {
+      setNavChain((current) => (current[current.length - 1] === backPage ? current.slice(0, -1) : current));
+      setPage(backPage);
+    },
     backLabel = '返回' + (pageLabels[backPage] || '设置');
+  const jumpToChain = (targetPage) => {
+    setNavChain((current) => {
+      const idx = current.indexOf(targetPage);
+      return idx >= 0 ? current.slice(0, idx) : [];
+    });
+    setPage(targetPage);
+  };
   const openDetail = (peer) => {
     const key = conversationKey(peer);
     detailRef.current = key;
@@ -399,6 +420,8 @@ export function usePanel(connection) {
     setDraft,
     action,
     navigate,
+    navChain,
+    jumpToChain,
     restoreDefaultPersona,
     back,
     backLabel,

@@ -438,6 +438,7 @@ export function PanelContent({ connection, catalog, state, update }) {
         blocked={blocked}
         processing={status.processing}
         notice={notice}
+        onOpenTraces={() => navigate('traces', 'records')}
         onCancelAll={() => action('cancel', {}, { area: 'records', text: '已取消全部会话的当前任务和等待任务。' })}
         onCancel={() =>
           recordSelected &&

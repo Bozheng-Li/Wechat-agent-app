@@ -6,7 +6,7 @@ import { GraphNode } from './graph-node.jsx';
 import { GraphMiniMap } from './minimap.jsx';
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-export function ExecutionGraph({ trace, steps, selectedStep, onStep, onTask, onResult }) {
+export function ExecutionGraph({ trace, steps, selectedStep, onStep, onTask, onResult, onOpenTrace }) {
   const [expanded, setExpanded] = useState(null), [page, setPage] = useState(0), [kind, setKind] = useState('all');
   const [hovered, setHovered] = useState(null), [focusedNode, setFocusedNode] = useState(null), [mapMode, setMapMode] = useState('auto');
   const [motion, setMotion] = useState(true), [dragging, setDragging] = useState(false);
@@ -57,7 +57,10 @@ export function ExecutionGraph({ trace, steps, selectedStep, onStep, onTask, onR
   const returnToGraph = () => { setExpanded(null); setPage(0); onStep(null); };
   return <div className="wa-trace-graph" data-testid="execution-graph" data-motion={motion} data-focusing={!!active} data-density={graph.nodes.length <= 8 ? 'sparse' : 'dense'}>
     <div className="wa-trace-graph-toolbar">
-      <div className="wa-trace-graph-breadcrumb"><span className="wa-trace-view-symbol"><Glyph name="grid" size={13} /></span><button type="button" onClick={returnToGraph} disabled={!expanded}>本次执行</button>
+      <div className="wa-trace-graph-breadcrumb"><span className="wa-trace-view-symbol"><Glyph name="grid" size={13} /></span>
+        {trace.parentTraceId && onOpenTrace && <><button type="button" className="wa-trace-graph-parent-btn" title="跳转到上游来源任务"
+          onClick={() => onOpenTrace(trace.parentTraceId, { direction: 'parent' })}><Glyph name="link" size={11} />来源任务</button><Glyph name="arrow" size={11} /></>}
+        <button type="button" onClick={returnToGraph} disabled={!expanded}>本次执行</button>
         {graph.selected && <><Glyph name="arrow" size={13} /><strong>{graph.selected.title}</strong></>}</div>
       <label className="wa-trace-graph-filter"><span className="wa-sr-only">节点类型</span><select className="wa-select" aria-label="筛选轨迹步骤" value={kind}
         onChange={event => { setKind(event.target.value); setExpanded(null); setPage(0); onStep(null); }}>
@@ -101,8 +104,8 @@ export function ExecutionGraph({ trace, steps, selectedStep, onStep, onTask, onR
               <circle cx={endX} cy={endY} r={3} />
             </g>;
           })}
-          {graph.nodes.map(node => <GraphNode key={node.id} node={node} trace={trace} scale={camera.scale} selected={node.role === 'group' ? expanded === node.groupId : selectedStep === node.id}
-            active={active} related={related.has(node.id)} onHover={setHovered} onFocus={setFocusedNode}
+          {graph.nodes.map((node, index) => <GraphNode key={(expanded || 'root') + ':' + page + ':' + node.id} index={index} node={node} trace={trace} scale={camera.scale} selected={node.role === 'group' ? expanded === node.groupId : selectedStep === node.id}
+            active={active} related={related.has(node.id)} onHover={setHovered} onFocus={setFocusedNode} onOpenTrace={onOpenTrace}
             onActivate={() => node.role === 'task' ? onTask() : node.role === 'result' ? onResult() : node.role === 'group' ? openGroup(node.groupId) : onStep(node.step)} />)}
         </g>
       </svg>
@@ -116,7 +119,13 @@ export function ExecutionGraph({ trace, steps, selectedStep, onStep, onTask, onR
     <div className="wa-trace-graph-foot"><span>拖动 · 滚轮缩放 · 连线表示归属关系</span>
       {graph.selected ? <div className="wa-trace-branch-pages"><button type="button" disabled={graph.selected.page === 0} onClick={() => { setPage(value => value - 1); onStep(null); }}>上一组</button>
         <span>{graph.selected.page + 1} / {graph.selected.pages}</span><button type="button" disabled={graph.selected.page + 1 >= graph.selected.pages} onClick={() => { setPage(value => value + 1); onStep(null); }}>下一组</button></div>
-        : <span>点击分支展开，点击节点看详情</span>}
+        : <div className="wa-trace-graph-legend" aria-hidden="true">
+            <span><i data-kind="stage" />处理</span>
+            <span><i data-kind="model" />模型</span>
+            <span><i data-kind="tool" />工具</span>
+            <span><i data-kind="transport" />接口</span>
+            <span><i data-kind="child" />关联</span>
+          </div>}
     </div>
   </div>;
 }

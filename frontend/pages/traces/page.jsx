@@ -14,15 +14,17 @@ const categoryIcons = { all: 'grid', conversation: 'chat', scheduled: 'clock', m
 const pageSize = 30;
 
 /** One list row: task type + what happened, then the message preview. */
-export function TraceRow({ row, selected, now, onSelect }) {
+export function TraceRow({ row, selected, inChain, now, onSelect }) {
   const zero = traceZeroWork(row), elapsed = traceElapsed(row);
   // A no-op row that spent no measurable time shows a dash instead of “0 毫秒”.
   const duration = zero && !(elapsed >= 1000) ? '—' : traceDuration(elapsed);
   return <button type="button" className={'wa-trace-list-item' + (selected ? ' is-selected' : '')} data-zero={zero || undefined}
-    data-trace-id={row.id} aria-current={selected ? 'true' : undefined} onClick={() => onSelect(row.id)}>
+    data-trace-id={row.id} data-state={row.state || 'unknown'} data-in-chain={inChain && !selected ? 'true' : undefined}
+    aria-current={selected ? 'true' : undefined} onClick={() => onSelect(row.id, row)}>
     <span className="wa-trace-row-head">
       <span className="wa-trace-row-lead"><span className="wa-trace-row-type">{traceTypeLabel(row.type)}</span>
-        <span className="wa-trace-row-sep" aria-hidden="true">·</span><strong>{traceActivity(row)}</strong></span>
+        <span className="wa-trace-row-sep" aria-hidden="true">·</span><strong>{traceActivity(row)}</strong>
+        {row.parentTraceId && <span className="wa-trace-chain-tag" title="由上游任务触发的关联任务"><Glyph name="link" size={10} />链</span>}</span>
       <span className="wa-trace-row-side"><b title={duration === '—' ? '没有执行模型或工具' : '本次执行耗时'}>{duration}</b>
         <i className="wa-trace-state-dot" data-state={row.state || 'unknown'} title={traceStateLabel(row.state)} />
         <span className="wa-sr-only">{'状态：' + traceStateLabel(row.state)}</span></span>
@@ -73,13 +75,14 @@ export function ExecutionTracesPage({ rpc, status }) {
   const [search, setSearch] = useState(''), [offset, setOffset] = useState(0), [refresh, setRefresh] = useState(0);
   const [from, setFrom] = useState(() => dateInput(new Date(Date.now() - 6 * 86400000))), [to, setTo] = useState(() => dateInput(new Date()));
   const [data, setData] = useState(null), [error, setError] = useState(''), [loading, setLoading] = useState(false), [selected, setSelected] = useState(null);
+  const [chain, setChain] = useState([]);
   const [focused, setFocused] = useState(false), [counts, setCounts] = useState({});
   // Older builds only accept 'problems'; start with the documented 'problem' and fall back once.
   const stateAlias = useRef('problem');
   const filters = JSON.stringify({ type, state, search, from, to, accountId, preset });
   useEffect(() => { const timer = setTimeout(() => setSearch(query), 250); return () => clearTimeout(timer); }, [query]);
-  useEffect(() => { setOffset(0); setSelected(null); }, [filters]);
-  useEffect(() => { setCounts({}); setFocused(false); }, [accountId]);
+  useEffect(() => { setOffset(0); setSelected(null); setChain([]); }, [filters]);
+  useEffect(() => { setCounts({}); setFocused(false); setChain([]); }, [accountId]);
   useEffect(() => {
     if (!accountId) { setData(null); return; }
     const controller = new AbortController(); let pending = false;
@@ -110,7 +113,7 @@ export function ExecutionTracesPage({ rpc, status }) {
     const timer = offset === 0 ? setInterval(() => { void read(); }, 5000) : null;
     return () => { controller.abort(); if (timer) clearInterval(timer); };
   }, [filters, offset, refresh]);
-  const changeType = value => { setType(value); setSelected(null); setOffset(0); };
+  const changeType = value => { setType(value); setSelected(null); setChain([]); setOffset(0); };
   const [, title] = TRACE_TYPES.find(row => row[0] === type) || TRACE_TYPES[0];
   const categories = TRACE_TYPES.map(([id, label]) => [id, <><Glyph name={categoryIcons[id]} size={15} /><span>{label}</span><small>{counts[id] ?? '—'}</small></>]);
 
@@ -118,8 +121,34 @@ export function ExecutionTracesPage({ rpc, status }) {
   const includeSkipped = state === 'skipped';
   const { rows, skipped, localCount, averageMs, backgroundRows, entries } = traceListModel({ data, preset, type, background, includeSkipped });
   const now = Date.now(), filtered = !!search || state !== 'all', showAll = () => setPreset('all'), toggleSkip = () => setPreset(value => value === 'all' ? 'meaningful' : 'all');
-  const selectTrace = id => { setSelected(id); setFocused(false); };
+  const selectTrace = (id, meta) => {
+    setSelected(id);
+    setFocused(false);
+    if (!id) { setChain([]); return; }
+    if (meta?.id === id || !meta?.direction && !meta?.fromChain) {
+      setChain([{ id, title: meta?.title || '', type: meta?.type || '' }]);
+      return;
+    }
+    setChain(current => {
+      const existing = current.findIndex(item => item.id === id);
+      if (existing >= 0) return current;
+      const item = { id, title: meta?.title || '', type: meta?.type || '' };
+      if (meta?.direction === 'parent') return [item, ...current];
+      return [...current, item];
+    });
+  };
+  const syncChainNode = (trace) => {
+    if (!trace?.id) return;
+    setChain(current => {
+      const idx = current.findIndex(item => item.id === trace.id);
+      const nextItem = { id: trace.id, title: trace.title || '', type: trace.type || '' };
+      if (idx < 0) return [nextItem];
+      if (current[idx].title === nextItem.title && current[idx].type === nextItem.type) return current;
+      const copy = [...current]; copy[idx] = nextItem; return copy;
+    });
+  };
   const problemView = state === 'problem';
+  const chainIds = new Set(chain.map(item => item.id));
   return <section className="wa-traces-page" data-testid="execution-traces-page" data-account-id={accountId || ''} data-show-detail={!!selected} data-focused={focused && !!selected} data-preset={preset}>
     <PageHead title="任务执行轨迹" description="从一次任务出发，看清每个调用与结果。" className="wa-trace-page-head">
       <div className="wa-trace-capture-mark" aria-hidden="true"><TraceNetworkMark /><span><strong>看见任务的来龙去脉</strong><small>模型 · 工具 · 微信回执</small></span></div>
@@ -159,13 +188,13 @@ export function ExecutionTracesPage({ rpc, status }) {
               : !rows.length ? <TracesEmpty filtered={filtered} skipped={skipped} preset={preset} onShowAll={showAll} />
               : entries.map(item => item.group
                 ? <TraceGroupRow key="background" rows={backgroundRows} open={background} onToggle={() => setBackground(value => !value)} />
-                : <TraceRow key={item.row.id} row={item.row} selected={selected === item.row.id} now={now} onSelect={selectTrace} />)}
+                : <TraceRow key={item.row.id} row={item.row} selected={selected === item.row.id} inChain={chainIds.has(item.row.id)} now={now} onSelect={selectTrace} />)}
             </div>
             <div className="wa-trace-pagination"><Button disabled={loading || !offset} onClick={() => setOffset(value => Math.max(0, value - pageSize))}>上一页</Button>
               <span>{data?.total ? Math.floor(offset / pageSize) + 1 : 0} / {Math.ceil((data?.total || 0) / pageSize)}</span>
               <Button disabled={loading || offset + pageSize >= (data?.total || 0)} onClick={() => setOffset(value => value + pageSize)}>下一页</Button></div>
           </div>
-          {selected ? <TraceDetail key={accountId + ':' + selected} rpc={rpc} accountId={accountId} traceId={selected} onSelect={selectTrace} onBack={() => setSelected(null)}
+          {selected ? <TraceDetail key={accountId + ':' + selected} rpc={rpc} accountId={accountId} traceId={selected} chain={chain} onSyncChain={syncChainNode} onSelect={selectTrace} onBack={() => { setSelected(null); setChain([]); }}
             focused={focused} onFocus={() => setFocused(value => !value)} />
             : <div className="wa-trace-unselected"><div className="wa-trace-empty-graph" aria-hidden="true"><span><Glyph name="spark" size={22} /></span><i /><div><span><Glyph name="model" size={16} />模型</span><span><Glyph name="work" size={16} />工具</span><span><Glyph name="check" size={16} />结果</span></div></div>
               <h3>从一次任务，展开整个过程</h3><p>选择左侧记录，在关系图中探索模型调用、工具执行和微信回执。</p><small>新任务自动记录 · 历史任务保留已有摘要</small></div>}

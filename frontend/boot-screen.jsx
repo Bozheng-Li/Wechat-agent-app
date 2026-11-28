@@ -5,19 +5,19 @@ import React, { useEffect, useState } from 'react';
 // white window, and it reports the real stage the backend is in.
 const css = `
 .wa-boot{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
-  background:radial-gradient(120% 90% at 50% 0%,#fbfcfb 0%,#f2f5f3 55%,#e9eeeb 100%);color:#1f2a24;
-  font-family:"PingFang SC","Microsoft YaHei",system-ui,-apple-system,"Segoe UI",sans-serif;user-select:none;-webkit-app-region:drag}
+  background:radial-gradient(120% 90% at 50% 0%,#fbfcfb 0%,#f1f5f2 55%,#e7eeea 100%);color:#1a1f1c;
+  font-family:"Segoe UI Variable Text","PingFang SC","Microsoft YaHei",system-ui,-apple-system,"Segoe UI",sans-serif;user-select:none;-webkit-app-region:drag}
 .wa-boot *{-webkit-app-region:drag}
 .wa-boot-mark{width:88px;height:88px;border-radius:25px;position:relative;margin-bottom:26px;
-  background:linear-gradient(160deg,#3ede87 0%,#17b169 100%);box-shadow:0 16px 34px rgba(23,177,105,.28);
+  background:linear-gradient(155deg,#33cf89 0%,#127a56 100%);box-shadow:0 16px 34px rgba(18,122,86,.26);
   animation:wa-boot-breathe 2.8s ease-in-out infinite}
 .wa-boot-mark::before{content:"";position:absolute;left:23px;top:31px;width:36px;height:25px;border-radius:9px;background:#fff}
 .wa-boot-mark::after{content:"";position:absolute;left:23px;top:50px;width:9px;height:9px;border-radius:0 0 0 7px;background:#fff}
 @keyframes wa-boot-breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.04)}}
-.wa-boot-title{font-size:22px;font-weight:600;letter-spacing:.5px}
-.wa-boot-version{margin-top:7px;font-size:12.5px;color:#7c8a83;letter-spacing:.4px}
-.wa-boot-track{position:relative;width:min(360px,62vw);height:4px;border-radius:999px;background:#dfe6e1;overflow:hidden;margin-top:38px}
-.wa-boot-bar{height:100%;border-radius:999px;background:linear-gradient(90deg,#2fd07a,#17b169);transition:width .45s cubic-bezier(.2,.7,.3,1)}
+.wa-boot-title{font-size:22px;font-weight:650;letter-spacing:.3px}
+.wa-boot-version{margin-top:7px;font-size:12.5px;color:#5c6560;letter-spacing:.4px}
+.wa-boot-track{position:relative;width:min(360px,62vw);height:4px;border-radius:999px;background:#dce2de;overflow:hidden;margin-top:38px}
+.wa-boot-bar{height:100%;border-radius:999px;background:linear-gradient(90deg,#33cf89,#127a56);transition:width .45s cubic-bezier(.2,.7,.3,1)}
 .wa-boot-bar::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.55),transparent);
   animation:wa-boot-shimmer 1.6s linear infinite}
 @keyframes wa-boot-shimmer{0%{transform:translateX(-100%)}100%{transform:translateX(100%)}}

@@ -32,6 +32,7 @@ export function Records({
   processing,
   onCancel,
   onCancelAll,
+  onOpenTraces,
   notice,
 }) {
   const filtered = rows.filter((item) => (type === 'all' || peerType(item) === type) && matchesSearch(item, query));
@@ -41,6 +42,9 @@ export function Records({
   return (
     <>
       <PageHead icon="history" title="处理记录" description="按会话查看问题、回复与微信回执，分别保留上下文。">
+        {onOpenTraces && <Button quiet icon="link" className="wa-chain-link" onClick={onOpenTraces}>
+          <span>查看执行轨迹</span><Glyph name="arrow" className="wa-chain-arrow" />
+        </Button>}
         <Button quiet icon="pause" disabled={blocked || (!processing?.active && !processing?.queued)} onClick={onCancelAll}>
           取消全部回复任务
         </Button>

@@ -55,10 +55,25 @@ export function MomentsInteractionsPage({ rpc, status, initialPost, onSeedUsed, 
   const generate = async () => { const current = await save(); if (current) { const result = await state.execute('generate', { id: current.id, revision: current.revision }); if (result) setNotice('评论草稿已准备，请逐条检查或修改后执行。'); } };
   const run = async () => { const current = await save(); if (current) { const result = await state.execute('run', { id: current.id, revision: current.revision }); if (result) setNotice('已开始本轮互动，逐条结果会自动更新；离开页面后仍可回来查看。'); } };
   const missingComments = comments && selected.some(row => !row.commentText.trim() && !row.commentSkipReason);
+  const stepStage = !round ? 1 : editable ? 2 : 3;
+  const stepper = [
+    { num: '01', title: '选范围与玩法', state: stepStage > 1 ? 'done' : 'active' },
+    { num: '02', title: '检查动态与评论', state: stepStage > 2 ? 'done' : stepStage === 2 ? 'active' : 'idle' },
+    { num: '03', title: running ? '正在执行互动' : '提交与回执', state: stepStage === 3 ? (running ? 'running' : 'done') : 'idle' },
+  ];
   return <div className="wa-interactions" data-testid="moments-interactions" data-account-id={accountId}>
     <header className="wa-interaction-heading"><div><h2>给朋友一点回应</h2><p>按计划定时互动，也可以临时选一轮。点赞、接话，都有据可看。</p></div><span className="wa-interaction-limit">每轮最多 20 条</span></header>
     <InteractionAutomationStatus state={state} status={status} onNavigate={onNavigate} />
-    <header className="wa-interaction-manual-heading"><h3>手动执行一轮</h3><p>临时选择动态，先检查内容，再执行。</p></header>
+    <header className="wa-interaction-manual-heading">
+      <div><h3>手动执行一轮</h3><p>临时选择动态，先检查内容，再执行。</p></div>
+      <ol className="wa-chain-stepper" aria-label="互动执行流程">
+        {stepper.map((item, idx) => <li key={item.num} className="wa-chain-step-node" data-state={item.state}>
+          {idx > 0 && <i className="wa-chain-step-line" data-filled={stepper[idx - 1].state === 'done' || undefined} aria-hidden="true" />}
+          <span className="wa-chain-step-badge">{item.state === 'done' ? '✓' : item.num}</span>
+          <span className="wa-chain-step-label">{item.title}</span>
+        </li>)}
+      </ol>
+    </header>
     <div className="wa-interaction-workspace">
       <section className="wa-interaction-setup" aria-label="本轮互动设置">
         <div className="wa-interaction-step"><span>01</span><h3>选择范围与玩法</h3></div>

@@ -25,10 +25,11 @@ export function WechatPanel({ connection, catalog }) {
     document.addEventListener('pointerdown', dismiss);
     return () => { document.removeEventListener('keydown', dismiss); document.removeEventListener('pointerdown', dismiss); };
   }, [menuOpen]);
-  const { motion, status, page, memoryTab, busy, workspaceRef, navigate, navPage, warning, processingFault, retryWarning } = state;
+  const { motion, status, page, memoryTab, busy, workspaceRef, navigate, navChain, jumpToChain, navPage, warning, processingFault, retryWarning } = state;
   const sectionLabel = ['overview', 'authorization', 'records', 'moments'].includes(navPage) ? '日常'
     : ['tasks', 'digests', 'traces'].includes(navPage) ? '自动化' : '管理';
   const content = <PanelContent connection={connection} catalog={catalog} state={state} update={update} />;
+  const chainItems = (navChain || []).filter(item => item && item !== page);
   return (
     <div className="wa-panel" data-motion={motion.enabled ? 'on' : 'off'} data-page={page}>
       <style>{css}</style>
@@ -109,24 +110,37 @@ export function WechatPanel({ connection, catalog }) {
         <main className="wa-workspace" ref={workspaceRef}>
           <div className="wa-workspace-chrome">
             <div className="wa-breadcrumb" aria-label="当前位置">
-              <span>{sectionLabel}</span>
-              {page !== navPage && <>
-                <span className="wa-breadcrumb-divider" aria-hidden="true">/</span>
-                <span>{pageLabels[navPage]}</span>
-              </>}
-              {page === 'recovery' && (
-                <>
-                  <span className="wa-breadcrumb-divider" aria-hidden="true">/</span>
-                  <span>发送恢复</span>
-                </>
-              )}
-              {page !== navPage && page !== 'recovery' && <>
+              {chainItems.length > 0 ? <>
+                {chainItems.map((item, idx) => (
+                  <span key={item + ':' + idx} style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    {idx > 0 && <span className="wa-breadcrumb-divider" aria-hidden="true">/</span>}
+                    <button type="button" className="wa-breadcrumb-link" onClick={() => jumpToChain(item)}>
+                      {pageLabels[item] || item}
+                    </button>
+                  </span>
+                ))}
                 <span className="wa-breadcrumb-divider" aria-hidden="true">/</span>
                 <span>{pageLabels[page] || '概览'}</span>
-              </>}
-              {page === navPage && <>
-                <span className="wa-breadcrumb-divider" aria-hidden="true">/</span>
-                <span>{pageLabels[page]}</span>
+              </> : <>
+                <span>{sectionLabel}</span>
+                {page !== navPage && <>
+                  <span className="wa-breadcrumb-divider" aria-hidden="true">/</span>
+                  <span>{pageLabels[navPage]}</span>
+                </>}
+                {page === 'recovery' && (
+                  <>
+                    <span className="wa-breadcrumb-divider" aria-hidden="true">/</span>
+                    <span>发送恢复</span>
+                  </>
+                )}
+                {page !== navPage && page !== 'recovery' && <>
+                  <span className="wa-breadcrumb-divider" aria-hidden="true">/</span>
+                  <span>{pageLabels[page] || '概览'}</span>
+                </>}
+                {page === navPage && <>
+                  <span className="wa-breadcrumb-divider" aria-hidden="true">/</span>
+                  <span>{pageLabels[page]}</span>
+                </>}
               </>}
               {page === 'memory' && memoryTab === 'review' && (
                 <>
@@ -159,7 +173,9 @@ export function WechatPanel({ connection, catalog }) {
               {processingFault}
             </p>
           )}
-          {content}
+          <div className="wa-page-stage" key={page + (page === 'conversation' && state.detail?.peerId ? ':' + state.detail.peerId : '')}>
+            {content}
+          </div>
         </main>
       </div>
     </div>

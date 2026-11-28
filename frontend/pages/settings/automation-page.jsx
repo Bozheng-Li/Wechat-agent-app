@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Back, Notice, PageHead } from '../../components/page-ui.jsx';
 import { Button } from '../../components/button.jsx';
 import { Glyph } from '../../components/glyph.jsx';
@@ -13,7 +13,16 @@ import { ImageMemoryAutomationSettings } from './image-memory-settings.jsx';
 
 function AutomationGroup({ id, title, description, initialSection, children }) {
   const [open, setOpen] = useState(id === initialSection), [loaded, setLoaded] = useState(id === initialSection);
-  return <details className="wa-automation-group" data-testid={'automation-group-' + id} open={open}
+  const [highlighted, setHighlighted] = useState(id === initialSection);
+  const ref = useRef(null);
+  useEffect(() => {
+    if (id !== initialSection) { setHighlighted(false); return; }
+    setOpen(true); setLoaded(true); setHighlighted(true);
+    const frame = requestAnimationFrame(() => ref.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
+    const timer = setTimeout(() => setHighlighted(false), 1600);
+    return () => { cancelAnimationFrame(frame); clearTimeout(timer); };
+  }, [id, initialSection]);
+  return <details ref={ref} className="wa-automation-group" data-testid={'automation-group-' + id} data-highlighted={highlighted || undefined} open={open}
     onToggle={event => { const next = event.currentTarget.open; setOpen(next); if (next) setLoaded(true); }}>
     <summary><span><strong>{title}</strong><small>{description}</small></span><Glyph name="arrow" size={15} /></summary>
     {loaded && <div className="wa-automation-group-body">{children}</div>}

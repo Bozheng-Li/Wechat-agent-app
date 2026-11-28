@@ -11,8 +11,9 @@ export const traceTime = value => Number.isFinite(value) ? new Date(value).toLoc
 export function TraceBadge({ state }) { return <span className="wa-trace-badge" data-state={state}>{TRACE_STATES[state] || state}</span>; }
 export function TraceQuietNote({ trace }) { return <p className="wa-trace-quiet-note">{traceQuietNote(trace)}</p>; }
 
-export function TraceDetail({ rpc, accountId, traceId, onSelect, onBack, focused, onFocus }) {
+export function TraceDetail({ rpc, accountId, traceId, chain = [], onSyncChain, onSelect, onBack, focused, onFocus }) {
   const rpcRef = useRef(rpc); rpcRef.current = rpc;
+  const syncRef = useRef(onSyncChain); syncRef.current = onSyncChain;
   const [data, setData] = useState(null), [error, setError] = useState(''), [refresh, setRefresh] = useState(0);
   const [pages, setPages] = useState(1), [tab, setTab] = useState(''), [selectedStep, setSelectedStep] = useState(null);
   const [exporting, setExporting] = useState(false), [exportError, setExportError] = useState('');
@@ -29,7 +30,7 @@ export function TraceDetail({ rpc, accountId, traceId, onSelect, onBack, focused
           const page = await rpcRef.current('traces.get', { accountId, traceId, offset, limit: 100 }, controller.signal);
           steps.push(...page.steps);
         }
-        if (!controller.signal.aborted) { latest.current = first; setData({ ...first, steps }); setError(''); }
+        if (!controller.signal.aborted) { latest.current = first; setData({ ...first, steps }); setError(''); syncRef.current?.(first.trace); }
       } catch (failure) { if (!controller.signal.aborted) setError(failure.message); }
       finally { pending = false; }
     };
@@ -63,8 +64,19 @@ export function TraceDetail({ rpc, accountId, traceId, onSelect, onBack, focused
   const quiet = !traceHasWork(trace, data.steps), zeroWork = traceZeroWork(trace), activeTab = tab || (quiet ? 'content' : 'graph');
   const tabs = [['graph', '执行关系图'], ['content', '任务输入与结果'], ['configuration', '本次配置']];
   const payload = (reference, inline, title) => <TracePayload rpc={rpc} accountId={accountId} traceId={traceId} reference={reference} inline={inline} title={title} />;
+  const childTasks = [];
+  const seenChild = new Set();
+  for (const item of data.steps) {
+    const cid = item.kind === 'child' && item.metadata?.traceId;
+    if (cid && !seenChild.has(cid)) { seenChild.add(cid); childTasks.push({ id: cid, title: item.metadata.title || '关联任务', type: item.metadata.type || '' }); }
+  }
+  const chainItems = chain.length ? chain : [{ id: trace.id, title: trace.title, type: trace.type }];
+  const hasUpstreamChip = !!trace.parentTraceId && !chainItems.some(item => item.id === trace.parentTraceId);
+  const downstreamChips = childTasks.filter(item => !chainItems.some(c => c.id === item.id));
+  const showChainBar = hasUpstreamChip || chainItems.length > 1 || downstreamChips.length > 0;
+  const openLinkedTrace = (targetId, meta) => onSelect(targetId, { fromChain: true, ...meta });
   return <section className="wa-trace-detail" aria-label="执行轨迹详情" data-testid="trace-detail" data-state={trace.state} data-quiet={quiet || undefined} ref={detail}>
-    <header className="wa-trace-detail-header">
+    <header className="wa-trace-detail-header" data-state={trace.state}>
       <div className="wa-trace-detail-actions">
         <button type="button" className="wa-trace-text-button" onClick={onBack}><Glyph name="back" size={13} />返回任务列表</button>
         {!quiet && <div><button type="button" className="wa-trace-text-button wa-trace-focus-button" onClick={onFocus} aria-pressed={focused}><Glyph name="grid" size={14} />{focused ? '收起画布' : '展开画布'}</button>
@@ -74,7 +86,40 @@ export function TraceDetail({ rpc, accountId, traceId, onSelect, onBack, focused
       <h2 title={trace.title}>{trace.title}</h2>
       <div className="wa-trace-detail-summary"><TraceBadge state={trace.state} /><span><Glyph name="clock" size={12} />{traceDuration(trace.startedAt ? (trace.finishedAt || Date.now()) - trace.startedAt : null)}</span>
         {zeroWork ? <span>未调用模型与工具</span>
-          : <><span>{trace.modelCalls || 0} 次模型</span><span>{trace.toolCalls || 0} 次工具</span></>}</div>
+          : <><span>{trace.modelCalls || 0} 次模型</span><span>{trace.toolCalls || 0} 次工具</span></>}
+        {TRACE_ACTIVE.has(trace.state) && <span className="wa-trace-live-pill"><i aria-hidden="true" />实时更新中</span>}</div>
+      {showChainBar && <nav className="wa-trace-chain-bar" aria-label="任务调用链">
+        <span className="wa-trace-chain-label"><Glyph name="link" size={11} />任务链</span>
+        <div className="wa-trace-chain-track">
+          {hasUpstreamChip && <>
+            <button type="button" className="wa-trace-chain-pill is-parent" onClick={() => openLinkedTrace(trace.parentTraceId, { direction: 'parent' })} title="跳转到上游来源任务">
+              <Glyph name="back" size={10} /><span>来源任务</span>
+            </button>
+            <span className="wa-trace-chain-sep" aria-hidden="true"><Glyph name="arrow" size={10} /></span>
+          </>}
+          {chainItems.map((item, idx) => {
+            const current = item.id === traceId;
+            return <span key={item.id} className="wa-trace-chain-segment">
+              {idx > 0 && <span className="wa-trace-chain-sep" aria-hidden="true"><Glyph name="arrow" size={10} /></span>}
+              <button type="button" className={'wa-trace-chain-pill' + (current ? ' is-current' : '')}
+                aria-current={current ? 'step' : undefined} disabled={current}
+                title={item.title || item.id} onClick={() => !current && openLinkedTrace(item.id, { fromChain: true })}>
+                {item.type && <small>{traceTypeLabel(item.type)}</small>}
+                <span>{item.title || (current ? trace.title : '上游任务')}</span>
+              </button>
+            </span>;
+          })}
+          {downstreamChips.map(child => <span key={child.id} className="wa-trace-chain-segment">
+            <span className="wa-trace-chain-sep" aria-hidden="true"><Glyph name="arrow" size={10} /></span>
+            <button type="button" className="wa-trace-chain-pill is-child" title={'跳转到关联任务：' + child.title}
+              onClick={() => openLinkedTrace(child.id, { direction: 'child', title: child.title, type: child.type })}>
+              <Glyph name="link" size={10} />
+              {child.type && <small>{traceTypeLabel(child.type)}</small>}
+              <span>{child.title}</span>
+            </button>
+          </span>)}
+        </div>
+      </nav>}
       <div className="wa-trace-alerts">
         {trace.coverage === 'historical' && <p className="wa-trace-note">{trace.note}</p>}
         {trace.coverage === 'partial' && <p className="wa-trace-warning">此任务在轨迹记录接入前已开始，仅展示接入后观察到的步骤和配置。</p>}
@@ -99,7 +144,7 @@ export function TraceDetail({ rpc, accountId, traceId, onSelect, onBack, focused
     <div className={'wa-trace-detail-panel' + (activeTab === 'graph' && !quiet ? ' is-graph' : '')} role="tabpanel" id={'trace-detail-panel-' + activeTab} aria-labelledby={'trace-detail-tab-' + activeTab}>
       {activeTab === 'content' ? <>
         {(trace.actor || trace.peerId) && <p className="wa-trace-context">{trace.actor && <span>发起人：{trace.actor}</span>}{trace.peerId && <span>会话：{trace.peerId}</span>}</p>}
-        {trace.parentTraceId && <button type="button" className="wa-trace-text-button" onClick={() => onSelect(trace.parentTraceId)}>查看来源任务</button>}
+        {trace.parentTraceId && <button type="button" className="wa-trace-text-button" onClick={() => openLinkedTrace(trace.parentTraceId, { direction: 'parent' })}>查看来源任务</button>}
         {payload(trace.input, trace.inputValue, '任务输入')}{payload(trace.output, trace.outputValue, '执行结果')}
       </> : activeTab === 'configuration' ? <>{payload(trace.configuration, undefined, '本次执行配置')}
         {!trace.configuration && <p className="wa-trace-note">这条历史记录没有保存当时的配置。</p>}
@@ -107,8 +152,8 @@ export function TraceDetail({ rpc, accountId, traceId, onSelect, onBack, focused
         : quiet ? <TraceQuietNote trace={trace} />
         : <>
           <div className="wa-trace-graph-frame">
-            <ExecutionGraph trace={trace} steps={data.steps} selectedStep={selectedStep} onStep={value => setSelectedStep(value?.id || null)} onTask={() => showTab('content')} onResult={() => showTab('content')} />
-            {step && <TraceInspector rpc={rpc} accountId={accountId} traceId={traceId} step={step} steps={data.steps} onSelect={onSelect} onClose={closeInspector} />}
+            <ExecutionGraph trace={trace} steps={data.steps} selectedStep={selectedStep} onStep={value => setSelectedStep(value?.id || null)} onTask={() => showTab('content')} onResult={() => showTab('content')} onOpenTrace={openLinkedTrace} />
+            {step && <TraceInspector rpc={rpc} accountId={accountId} traceId={traceId} step={step} steps={data.steps} onSelect={openLinkedTrace} onJumpStep={id => setSelectedStep(id)} onClose={closeInspector} />}
           </div>
           <div className="wa-trace-loaded"><span>{trace.coverage === 'historical' ? '历史摘要 · 当时未记录逐步执行过程' : '已载入 ' + data.steps.length + ' / ' + data.total + ' 个步骤'}</span>
             {data.steps.length < data.total && <button type="button" className="wa-trace-text-button" onClick={() => setPages(value => value + 1)}>继续加载步骤</button>}</div>
