@@ -220,3 +220,8 @@
 - 增加模型 API 配置、Windows 加密密钥、独立工具执行循环与图片输入，沿用授权、记忆、角色卡、朋友圈、素材及定时任务。
 - 保留生图与受限的本地助手任务，移除 DSH 原生任务、终端、SSH 和宿主任务查询入口。
 - 增加独立数据目录、托盘运行、单实例保护、优雅退出和安装包构建。
+# #   0 . 1 . 8 - a l p h a  
+ -   R e f a c t o r :   U p g r a d e   d e s i g n   t o k e n s ,   l a y o u t ,   a n d   v i s u a l   c o m p o n e n t s  
+ -   F i x :   R e s t o r e   n a v i g a t i o n   s h e l l   a n d   u p d a t e   i c o n s  
+ -   C l e a n u p :   R e m o v e   e x p e r i m e n t a l   e v a l u a t i o n   c o d e  
+ 
