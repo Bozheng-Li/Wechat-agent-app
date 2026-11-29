@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { WechatPanel } from './panel.jsx';
 import { BootScreen, useBootGate } from './boot-screen.jsx';
@@ -40,8 +40,20 @@ document.addEventListener('click', event => {
 // startup screen instead of racing the first RPCs (which used to time out after 10s).
 function Shell() {
   const { ready, boot } = useBootGate();
+  const bootedFromSplash = useRef(!ready);
+  const [curtain, setCurtain] = useState(!ready);
+  useEffect(() => {
+    if (!ready) { bootedFromSplash.current = true; setCurtain(true); return undefined; }
+    if (!bootedFromSplash.current) { setCurtain(false); return undefined; }
+    const timer = setTimeout(() => setCurtain(false), 260);
+    return () => clearTimeout(timer);
+  }, [ready]);
   if (!ready) return <BootScreen {...boot} />;
-  return <><TopProgress /><WechatPanel connection={connection} catalog={catalog} /></>;
+  return <>
+    <TopProgress />
+    <WechatPanel connection={connection} catalog={catalog} />
+    {curtain && <BootScreen {...boot} exiting />}
+  </>;
 }
 
 createRoot(document.getElementById('root')).render(<Shell />);

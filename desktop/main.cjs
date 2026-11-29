@@ -68,7 +68,7 @@ async function runDesktop({ dataHome = process.env.WECHAT_APP_HOME, show = true,
   // Nobody awaits this promise when startup fails before the first RPC.
   appReady.catch(() => {});
   window = new BrowserWindow({ width: 1360, height: 920, minWidth: 720, minHeight: 560, show: false,
-    title: '微信 Agent', icon: path.join(__dirname, 'icon.ico'), backgroundColor: '#f5f6f5', autoHideMenuBar: true,
+    title: '微信 Agent', icon: path.join(__dirname, 'icon.ico'), backgroundColor: '#f5f7f5', autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false,
       spellcheck: false, backgroundThrottling: false, offscreen: !show } });
   // A reload or a slow frame must not lose the stage the backend is already in.
