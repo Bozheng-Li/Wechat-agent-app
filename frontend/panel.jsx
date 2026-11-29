@@ -1,137 +1,182 @@
-import React, { useState } from 'react';
-import { Glyph } from './components/glyph.jsx';
-import { tokenCss } from './styles/tokens.mjs';
-import { foundationCss } from './styles/foundation.mjs';
-import { layoutCss } from './styles/layout.mjs';
+import { useEffect, useRef, useState } from 'react';
+import { css } from "./styles/base.mjs";
+import { pageLabels } from "./shared/labels.mjs";
+import { Glyph } from "./components/glyph.jsx";
+import { Button } from "./components/button.jsx";
+import { usePanel } from "./hooks/use-panel.mjs";
+import { useUpdate } from "./hooks/use-update.mjs";
+import { UpdateBanner } from "./components/update-banner.jsx";
+import { PanelContent } from "./page-content.jsx";
 
-// The root component that wraps the entire application panel, ensuring all
-// required design tokens and layout foundations are applied consistently.
 export function WechatPanel({ connection, catalog }) {
-  const [active, setActive] = useState('overview');
-  const [navExpanded, setNavExpanded] = useState(false);
-
-  const toggleNav = () => setNavExpanded(!navExpanded);
-
+  const state = usePanel(connection);
+  const update = useUpdate();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const navRef = useRef(null), menuButton = useRef(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    navRef.current?.querySelector('[aria-current=page]')?.focus();
+    const dismiss = event => {
+      if (event.type === 'keydown' && event.key === 'Escape') {
+        setMenuOpen(false); menuButton.current?.focus();
+      } else if (event.type === 'pointerdown' && !navRef.current?.contains(event.target)) setMenuOpen(false);
+    };
+    document.addEventListener('keydown', dismiss);
+    document.addEventListener('pointerdown', dismiss);
+    return () => { document.removeEventListener('keydown', dismiss); document.removeEventListener('pointerdown', dismiss); };
+  }, [menuOpen]);
+  const { motion, status, page, memoryTab, busy, workspaceRef, navigate, navChain, jumpToChain, navPage, warning, processingFault, retryWarning } = state;
+  const sectionLabel = ['overview', 'authorization', 'records', 'moments'].includes(navPage) ? '日常'
+    : ['tasks', 'digests', 'traces'].includes(navPage) ? '自动化' : '管理';
+  const content = <PanelContent connection={connection} catalog={catalog} state={state} update={update} />;
+  const chainItems = (navChain || []).filter(item => item && item !== page);
   return (
-    <div className="wa-panel">
-      <style>{tokenCss}</style>
-      <style>{foundationCss}</style>
-      <style>{layoutCss}</style>
+    <div className="wa-panel" data-motion={motion.enabled ? 'on' : 'off'} data-page={page}>
+      <style>{css}</style>
       <div className="wa-shell">
-        <nav className="wa-nav" data-expanded={navExpanded}>
+        <aside className="wa-nav" aria-label="微信 Agent 导航" ref={navRef} data-expanded={menuOpen ? 'true' : undefined}>
           <div className="wa-brand">
-            <div className="wa-brand-mark"><Glyph name="chat" size={17} /></div>
+            <div className="wa-brand-mark">
+              <Glyph name="chat" />
+            </div>
             <div>
               <strong>微信 Agent</strong>
-              <small>智能辅助</small>
+              <small>消息 · 记忆 · 提醒</small>
             </div>
           </div>
-          <button className="wa-nav-mobile" onClick={toggleNav}>
-            <Glyph name="menu" size={15} /> 导航
+          <button type="button" className="wa-nav-mobile" data-testid="mobile-navigation" ref={menuButton}
+            aria-label="切换页面" aria-controls="wa-main-navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
+            <span>{pageLabels[navPage]}</span><Glyph name={menuOpen ? 'close' : 'menu'} />
           </button>
-          <div className="wa-nav-list">
-            <div className="wa-nav-group">
-              <div className="wa-nav-label">首页</div>
-              <NavButton id="overview" active={active} onClick={() => setActive('overview')} icon="grid">概览</NavButton>
-            </div>
-            <div className="wa-nav-group">
-              <div className="wa-nav-label">数据</div>
-              <NavButton id="trace" active={active} onClick={() => setActive('trace')} icon="model">轨迹图谱</NavButton>
-              <NavButton id="memory" active={active} onClick={() => setActive('memory')} icon="memory">记忆库</NavButton>
-            </div>
-            <div className="wa-nav-group">
-              <div className="wa-nav-label">设置</div>
-              <NavButton id="settings" active={active} onClick={() => setActive('settings')} icon="settings">系统配置</NavButton>
-            </div>
-          </div>
+          <nav className="wa-nav-list" id="wa-main-navigation">
+            {[
+              [
+                '日常',
+                [
+                  ['overview', 'grid', '概览'],
+                  ['authorization', 'people', '会话'],
+                  ['records', 'history', '记录'],
+                  ['moments', 'moments', '朋友圈'],
+                ],
+              ],
+              [
+                '自动化',
+                [
+                  ['traces', 'trace', '任务执行轨迹'],
+                  ['tasks', 'clock', '定时任务'],
+                  ['digests', 'digest', '群聊简报'],
+                ],
+              ],
+              [
+                '管理',
+                [
+                  ['memory', 'memory', '记忆库'],
+                  ['assets', 'image', '素材'],
+                  ['settings', 'settings', '设置'],
+                ],
+              ],
+            ].map(([group, pages]) => (
+              <div className="wa-nav-group" key={group}>
+                <div className="wa-nav-label">{group}</div>
+                {pages.map(([id, icon, label]) => (
+                  <button
+                    type="button"
+                    className="wa-nav-button"
+                    data-testid={'nav-' + id}
+                    key={id}
+                    aria-current={navPage === id ? 'page' : undefined}
+                    aria-label={pageLabels[id]}
+                    title={pageLabels[id]}
+                    onClick={() => {
+                      navigate(id); setMenuOpen(false);
+                      if (window.matchMedia('(max-width: 800px)').matches) menuButton.current?.focus();
+                    }}
+                  >
+                    <Glyph name={icon} />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+            ))}
+          </nav>
           <div className="wa-nav-footer">
-            <div className="wa-status-line"><Glyph name="shield" className="is-online" size={13} /> 系统安全就绪</div>
-            <span>v0.9.4-alpha</span>
+            <div className="wa-status-line">
+              <span className={'wa-status-dot ' + (status?.online ? 'is-online' : '')} />
+              {status?.online ? '微信已连接' : status ? '微信未连接' : '正在连接'}
+            </div>
+            <span>v{status?.version || '…'}</span>
           </div>
-        </nav>
-        <main className="wa-workspace">
+        </aside>
+        <main className="wa-workspace" ref={workspaceRef}>
           <div className="wa-workspace-chrome">
-            <div className="wa-breadcrumb">
-              <span>控制台</span>
-              <span className="wa-breadcrumb-divider">/</span>
-              <span>{active === 'overview' ? '概览' : active === 'trace' ? '轨迹图谱' : active === 'memory' ? '记忆库' : '设置'}</span>
+            <div className="wa-breadcrumb" aria-label="当前位置">
+              {chainItems.length > 0 ? <>
+                {chainItems.map((item, idx) => (
+                  <span key={item + ':' + idx} style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    {idx > 0 && <span className="wa-breadcrumb-divider" aria-hidden="true">/</span>}
+                    <button type="button" className="wa-breadcrumb-link" onClick={() => jumpToChain(item)}>
+                      {pageLabels[item] || item}
+                    </button>
+                  </span>
+                ))}
+                <span className="wa-breadcrumb-divider" aria-hidden="true">/</span>
+                <span>{pageLabels[page] || '概览'}</span>
+              </> : <>
+                <span>{sectionLabel}</span>
+                {page !== navPage && <>
+                  <span className="wa-breadcrumb-divider" aria-hidden="true">/</span>
+                  <span>{pageLabels[navPage]}</span>
+                </>}
+                {page === 'recovery' && (
+                  <>
+                    <span className="wa-breadcrumb-divider" aria-hidden="true">/</span>
+                    <span>发送恢复</span>
+                  </>
+                )}
+                {page !== navPage && page !== 'recovery' && <>
+                  <span className="wa-breadcrumb-divider" aria-hidden="true">/</span>
+                  <span>{pageLabels[page] || '概览'}</span>
+                </>}
+                {page === navPage && <>
+                  <span className="wa-breadcrumb-divider" aria-hidden="true">/</span>
+                  <span>{pageLabels[page]}</span>
+                </>}
+              </>}
+              {page === 'memory' && memoryTab === 'review' && (
+                <>
+                  <span className="wa-breadcrumb-divider" aria-hidden="true">
+                    /
+                  </span>
+                  <span>记忆维护</span>
+                </>
+              )}
             </div>
-            <div className="wa-chrome-status">
-              <Glyph name="person" size={12} /> 已连接账号
+            <div className="wa-wb-actions">
+              {status?.localPreview && <span className="wa-local-preview">本地审阅 · 未发布</span>}
             </div>
           </div>
-          <div className="wa-page-stage">
-            {active === 'overview' && <OverviewPage />}
+          {warning && (
+            <div className="wa-alert is-error" role="alert">
+              <div className="wa-between">
+                <span>{warning}</span>
+                <Button quiet disabled={!!busy} icon="refresh" onClick={() => retryWarning()}>
+                  重新读取
+                </Button>
+              </div>
+            </div>
+          )}
+          <div className="wa-update-slot" aria-live="polite">
+            {update.banner && state.page !== 'updates' && <UpdateBanner update={update} />}
+          </div>
+          {processingFault && (
+            <p className="wa-note-box wa-section-space" role="status">
+              {processingFault}
+            </p>
+          )}
+          <div className="wa-page-stage" key={page + (page === 'conversation' && state.detail?.peerId ? ':' + state.detail.peerId : '')}>
+            {content}
           </div>
         </main>
-      </div>
-    </div>
-  );
-}
-
-function NavButton({ children, id, active, onClick, icon }) {
-  return (
-    <button className="wa-nav-button" aria-current={active === id ? 'page' : undefined} onClick={onClick}>
-      <Glyph name={icon} /> {children}
-    </button>
-  );
-}
-
-function OverviewPage() {
-  return (
-    <div className="wa-overview-stack">
-      <div className="wa-account-card" data-connected="true">
-        <div className="wa-account-main">
-          <div className="wa-account-top">
-            <div className="wa-account-avatar"><Glyph name="person" size={24} /></div>
-            <div>
-              <div className="wa-account-name">示例用户</div>
-              <div className="wa-mono">ID: wx_9876543210</div>
-            </div>
-          </div>
-          <div className="wa-account-actions">
-            <button className="wa-button wa-primary">查看会话</button>
-          </div>
-        </div>
-      </div>
-      <div className="wa-overview-body">
-        <div className="wa-overview-status">
-          <div className="wa-card-heading">
-            <h2>运行概览</h2>
-          </div>
-          <div className="wa-stat-grid">
-            <div className="wa-stat" data-active="true">
-              <div className="wa-stat-label">今日处理</div>
-              <div className="wa-stat-number">128</div>
-              <div className="wa-stat-detail">较昨日提升 14%</div>
-            </div>
-            <div className="wa-stat">
-              <div className="wa-stat-label">任务队列</div>
-              <div className="wa-stat-number">3</div>
-              <div className="wa-stat-detail">正等待处理</div>
-            </div>
-            <div className="wa-stat">
-              <div className="wa-stat-label">记忆存储</div>
-              <div className="wa-stat-number">98%</div>
-              <div className="wa-stat-detail">已用空间 4.2GB</div>
-            </div>
-          </div>
-        </div>
-        <div className="wa-overview-summary">
-          <div className="wa-card-heading">
-            <h2>配置快捷入口</h2>
-          </div>
-          <div className="wa-overview-config-grid">
-            <button className="wa-summary-item">
-              <Glyph name="folder" />
-              <div>
-                <div className="wa-summary-value">日志存档目录</div>
-                <div className="wa-help">E:\logs\wechat\arch...</div>
-              </div>
-              <Glyph name="arrow" className="wa-summary-arrow" />
-            </button>
-          </div>
-        </div>
       </div>
     </div>
   );
